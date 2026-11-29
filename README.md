@@ -382,6 +382,19 @@ To rebuild from that archive, extract it and run the following from `player/`:
    `pnpm tauri android build --debug --apk --features native-video-static`.
    Official signing keys are not needed for these local builds.
 
+### Licensing
+
+Player's own code is licensed under [GNU GPL version 3 only](LICENSE)
+(`GPL-3.0-only`).
+
+Third-party components retain their own terms. FFmpeg is built with `--disable-gpl`
+and `--disable-nonfree` and remains LGPL-2.1-or-later. The vendored Symphonia code
+remains MPL-2.0. Separately distributed plugins and their dependencies retain
+their own license terms.
+
+[GNU GPL compatibility guidance](https://www.gnu.org/licenses/license-list.html) ·
+[FFmpeg licensing guidance](https://ffmpeg.org/legal.html)
+
 ### Plaintext plugin credentials (desktop opt-in)
 
 By default plugin secrets use OS credential storage. To keep **all plugin secrets

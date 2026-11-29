@@ -384,11 +384,11 @@ jobs:
           repository: ${{ github.repository }}
           tag-name: ${{ env.RELEASE_TAG }}
 
-      - name: Add FFmpeg source notice
+      - name: Add license and corresponding source notice
         env:
           RELEASE_NOTES_PATH: ${{ steps.release_notes.outputs.notes_path }}
         run: |
-          printf '\n### FFmpeg source and license\n\nPlayer uses FFmpeg under LGPL 2.1 or later. Download `player-corresponding-source.tar.gz` from the assets below for the license, exact sources, and rebuild instructions.\n' >> "$RELEASE_NOTES_PATH"
+          printf '\n### License and corresponding source\n\nPlayer is licensed under GPL-3.0-only and uses FFmpeg under LGPL 2.1 or later. Download `player-corresponding-source.tar.gz` from the assets below for license texts, exact sources, and rebuild instructions.\n' >> "$RELEASE_NOTES_PATH"
 
       - name: Generate Tauri updater manifest
         env:
