@@ -182,11 +182,30 @@ struct Meta {
     cover_source_mtime: i64,
 }
 
+#[derive(Clone)]
 struct SidecarCoverCandidate {
     abs_path: PathBuf,
     rel_path: String,
     modified_secs: i64,
     mime: String,
+}
+
+// Only a full walk owns a directory cache. Event-driven calls always probe disk.
+#[derive(Default)]
+struct IndexSidecars(HashMap<PathBuf, Option<SidecarCoverCandidate>>);
+
+fn index_sidecar<'a>(cache: Option<&'a mut IndexSidecars>, data_dir: &Path, audio: &Path)
+    -> Option<std::borrow::Cow<'a, SidecarCoverCandidate>>
+{
+    use std::borrow::Cow;
+    let Some(cache) = cache else {
+        return find_sidecar_cover_candidate(data_dir, audio).map(Cow::Owned);
+    };
+    let dir = audio.parent()?;
+    if !cache.0.contains_key(dir) {
+        cache.0.insert(dir.to_owned(), find_sidecar_cover_candidate(data_dir, audio));
+    }
+    cache.0.get(dir)?.as_ref().map(Cow::Borrowed)
 }
 
 #[derive(Debug, Clone)]
@@ -1199,27 +1218,12 @@ fn repair_pending_hashes(conn: &Arc<Mutex<Connection>>, data_dir: &Path, app: &t
     tracing::instrument(
         name = "library.cover.persist",
         target = "player_lib::profile",
-        skip(conn, data_dir, cover_data),
-        fields(track_id, bytes = cover_data.as_ref().map_or(0, Vec::len))
+        skip(data_dir, cover_data),
+        fields(bytes = cover_data.as_ref().map_or(0, Vec::len))
     )
 )]
-fn persist_track_cover(
-    conn: &Connection,
-    data_dir: &Path,
-    track_id: i64,
-    cover_data: Option<Vec<u8>>,
-) -> Result<(), BoxError> {
-    let cover_hash = cover_data.and_then(|data| covers::store(data_dir, &data));
-    conn.execute(
-        "UPDATE tracks
-            SET cover_data = NULL,
-                cover_hash = COALESCE(manual_cover_hash, ?1, identified_cover_hash),
-                cover_mime = CASE WHEN manual_cover_hash IS NOT NULL THEN 'image/png'
-                    WHEN ?1 IS NULL AND identified_cover_hash IS NULL THEN NULL ELSE cover_mime END
-          WHERE id = ?2",
-        params![cover_hash, track_id],
-    )?;
-    Ok(())
+fn store_index_cover(data_dir: &Path, cover_data: Option<Vec<u8>>) -> Option<String> {
+    cover_data.and_then(|data| covers::store(data_dir, &data))
 }
 
 fn delete_tracks_by_path(conn: &Connection, path: &str) -> Result<usize, BoxError> {
@@ -1626,6 +1630,7 @@ fn index_directory_async(conn: &Arc<Mutex<Connection>>, data_dir: &Path, app: &t
 
     let total = files.len();
     let mut visited: HashSet<String> = HashSet::new();
+    let mut sidecars = IndexSidecars::default();
     let mut added: usize = 0;
 
     for (i, path) in files.iter().enumerate() {
@@ -1647,10 +1652,10 @@ fn index_directory_async(conn: &Arc<Mutex<Connection>>, data_dir: &Path, app: &t
             conn.lock().unwrap()
         };
         let index_result: Result<(Vec<String>, bool), BoxError> = if is_cue_extension(&ext) {
-            index_cue_file(&conn, data_dir, path).map(|result| (result.paths, result.added))
+            index_cue_file_with_sidecars(&conn, data_dir, path, Some(&mut sidecars)).map(|result| (result.paths, result.added))
         } else {
             visited.insert(rel.clone());
-            index_file(&conn, data_dir, path).map(|added| (Vec::new(), added))
+            index_file_with_sidecars(&conn, data_dir, path, Some(&mut sidecars)).map(|added| (Vec::new(), added))
         };
         match index_result {
             Ok((paths, newly_added)) => {
@@ -1823,22 +1828,30 @@ fn cue_sheet_album_tags(path: &Path) -> Option<AlbumTags> {
 }
 
 /// Returns `Ok(true)` if a new/updated row was written, `Ok(false)` if skipped.
+pub(crate) fn index_file(conn: &Connection, data_dir: &Path, abs: &Path) -> Result<bool, BoxError> {
+    index_file_with_sidecars(conn, data_dir, abs, None)
+}
+
 #[cfg_attr(
     feature = "tracy",
     tracing::instrument(
         name = "library.index.file",
         target = "player_lib::profile",
-        skip(conn, data_dir),
+        skip(conn, data_dir, sidecars),
         fields(file = %abs.display())
     )
 )]
-pub(crate) fn index_file(conn: &Connection, data_dir: &Path, abs: &Path) -> Result<bool, BoxError> {
+fn index_file_with_sidecars(conn: &Connection, data_dir: &Path, abs: &Path, sidecars: Option<&mut IndexSidecars>) -> Result<bool, BoxError> {
     if is_internal_library_path(data_dir, abs) {
         return Ok(false);
     }
-    let queued: Option<i64> = conn.query_row(
-        "SELECT t.id FROM tracks t JOIN physical_hash_repairs r ON r.track_id=t.id WHERE t.path=?1",
-        [rel_path(data_dir, abs)], |row| row.get(0)).optional()?;
+    let queued: Option<i64> = {
+        #[cfg(feature = "tracy")]
+        let _zone = tracing::info_span!(target: "player_lib::profile", "library.index.repair_lookup").entered();
+        conn.query_row(
+            "SELECT t.id FROM tracks t JOIN physical_hash_repairs r ON r.track_id=t.id WHERE t.path=?1",
+            [rel_path(data_dir, abs)], |row| row.get(0)).optional()?
+    };
     if let Some(id) = queued {
         let hash = hash_file(abs);
         commit_repaired_hash(conn, id, hash.as_deref())?;
@@ -1846,8 +1859,12 @@ pub(crate) fn index_file(conn: &Connection, data_dir: &Path, abs: &Path) -> Resu
     }
 
     let rel = rel_path(data_dir, abs);
-    crate::waveform_cache::source_changed(conn, data_dir, &rel)?;
-    let sidecar_cover = find_sidecar_cover_candidate(data_dir, abs);
+    {
+        #[cfg(feature = "tracy")]
+        let _zone = tracing::info_span!(target: "player_lib::profile", "library.index.waveform_check").entered();
+        crate::waveform_cache::source_changed(conn, data_dir, &rel)?;
+    }
+    let sidecar_cover = index_sidecar(sidecars, data_dir, abs);
     let mut source_paths = vec![abs];
     if let Some(cover) = &sidecar_cover { source_paths.push(&cover.abs_path); }
     let fingerprint = indexing_fingerprint(&source_paths);
@@ -1875,33 +1892,37 @@ pub(crate) fn index_file(conn: &Connection, data_dir: &Path, abs: &Path) -> Resu
         Option<i64>,
         i64,
         Option<String>,
-    )> = conn
-        .query_row(
-            "SELECT modified_secs,
-                    file_hash,
-                    manually_edited,
-                    cover_source_path,
-                    COALESCE(cover_source_mtime, 0),
-                    date_added,
-                    id,
-                    cover_hash
-               FROM tracks
-              WHERE path = ?1",
-            params![rel],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get::<_, i64>(2).unwrap_or(0) != 0,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                    row.get(7)?,
-                ))
-            },
-        )
-        .ok();
+    )> = {
+        #[cfg(feature = "tracy")]
+        let _zone = tracing::info_span!(target: "player_lib::profile", "library.index.track_lookup").entered();
+        conn
+            .query_row(
+                "SELECT modified_secs,
+                        file_hash,
+                        manually_edited,
+                        cover_source_path,
+                        COALESCE(cover_source_mtime, 0),
+                        date_added,
+                        id,
+                        cover_hash
+                   FROM tracks
+                  WHERE path = ?1",
+                params![rel],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get::<_, i64>(2).unwrap_or(0) != 0,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                        row.get(7)?,
+                    ))
+                },
+            )
+            .ok()
+    };
 
     let date_added_secs = match cached
         .as_ref()
@@ -1924,9 +1945,13 @@ pub(crate) fn index_file(conn: &Connection, data_dir: &Path, abs: &Path) -> Resu
             cover_hash,
         )) = &cached
         {
-            let cached_cover_file_exists = cover_hash
-                .as_deref()
-                .is_some_and(|hash| covers::is_stored(data_dir, hash));
+            let cached_cover_file_exists = {
+                #[cfg(feature = "tracy")]
+                let _zone = tracing::info_span!(target: "player_lib::profile", "library.index.cover_exists").entered();
+                cover_hash
+                    .as_deref()
+                    .is_some_and(|hash| covers::is_stored(data_dir, hash))
+            };
             let cover_file_is_current = cover_hash.is_none() || cached_cover_file_exists;
             if *ms == modified_secs && cached_indexing_fingerprint(conn, &rel, &fingerprint)
                 && cover_file_is_current
@@ -1934,7 +1959,7 @@ pub(crate) fn index_file(conn: &Connection, data_dir: &Path, abs: &Path) -> Resu
                     cached_cover_source_path.as_deref(),
                     *cached_cover_source_mtime,
                     cached_cover_file_exists,
-                    sidecar_cover.as_ref(),
+                    sidecar_cover.as_deref(),
                 )
             {
                 return Ok(false);
@@ -1944,8 +1969,8 @@ pub(crate) fn index_file(conn: &Connection, data_dir: &Path, abs: &Path) -> Resu
 
     // If manually edited, only update file hash, rarity, duration, cover — preserve metadata.
     if let Some((_, _, true, _, _, _, _, _)) = &cached {
-        let mut meta = read_audio_meta(abs, sidecar_cover.as_ref());
-        let cover_data = meta.cover_data.take();
+        let mut meta = read_audio_meta(abs, sidecar_cover.as_deref());
+        let cover_hash = store_index_cover(data_dir, meta.cover_data.take());
         let cover_mime = meta.cover_mime.take();
         let file_hash = hash_file(abs);
         let rarity = file_hash.as_deref().map(rarity_from_hash);
@@ -1958,7 +1983,9 @@ pub(crate) fn index_file(conn: &Connection, data_dir: &Path, abs: &Path) -> Resu
         .entered();
         conn.execute(
             "UPDATE tracks SET modified_secs = ?1, file_hash = ?2, rarity = ?3,
-             duration_secs = COALESCE(?4, duration_secs), cover_data = NULL, cover_mime = ?5,
+             duration_secs = COALESCE(?4, duration_secs), cover_data = NULL, cover_hash = COALESCE(manual_cover_hash, ?10, identified_cover_hash),
+             cover_mime = CASE WHEN manual_cover_hash IS NOT NULL THEN 'image/png'
+                 WHEN ?10 IS NULL AND identified_cover_hash IS NULL THEN NULL ELSE ?5 END,
              cover_source_path = ?6, cover_source_mtime = ?7,
              date_added = COALESCE(date_added, ?8)
              WHERE path = ?9",
@@ -1967,21 +1994,16 @@ pub(crate) fn index_file(conn: &Connection, data_dir: &Path, abs: &Path) -> Resu
                 file_hash,
                 rarity,
                 meta.duration_secs,
-                cover_mime.clone(),
+                cover_mime,
                 meta.cover_source_path,
                 meta.cover_source_mtime,
                 date_added_secs,
                 rel,
+                cover_hash,
             ],
-        )?;
-        let track_id: i64 = conn.query_row(
-            "SELECT id FROM tracks WHERE path = ?1",
-            params![rel],
-            |row| row.get(0),
         )?;
         #[cfg(feature = "tracy")]
         drop(sqlite_span);
-        persist_track_cover(conn, data_dir, track_id, cover_data)?;
         save_indexing_fingerprint(conn, &rel, &fingerprint)?;
         if let Some(file_hash) = file_hash.as_deref() {
             remove_stale_tracks_with_same_hash(conn, data_dir, &rel, file_hash)?;
@@ -1989,7 +2011,7 @@ pub(crate) fn index_file(conn: &Connection, data_dir: &Path, abs: &Path) -> Resu
         return Ok(false);
     }
 
-    let mut meta = read_audio_meta(abs, sidecar_cover.as_ref());
+    let mut meta = read_audio_meta(abs, sidecar_cover.as_deref());
 
     // Fall back to path / filename inference when the file has no tags.
     if meta.title.is_none() && meta.artist.is_none() {
@@ -2009,7 +2031,7 @@ pub(crate) fn index_file(conn: &Connection, data_dir: &Path, abs: &Path) -> Resu
     // Hash file contents for gacha rarity.
     let file_hash = hash_file(abs);
     let rarity = file_hash.as_deref().map(rarity_from_hash);
-    let cover_data = meta.cover_data.take();
+    let cover_hash = store_index_cover(data_dir, meta.cover_data.take());
     let cover_mime = meta.cover_mime.take();
 
     #[cfg(feature = "tracy")]
@@ -2021,8 +2043,8 @@ pub(crate) fn index_file(conn: &Connection, data_dir: &Path, abs: &Path) -> Resu
     .entered();
     conn.execute(
         "INSERT INTO tracks
-             (path, title, artist, album, track_number, duration_secs, modified_secs, cover_data, cover_mime, cover_source_path, cover_source_mtime, file_hash, rarity, year, genre, date_added, source_kind, source_path, cue_path, segment_start_secs, segment_end_secs, album_artist, disc_number)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, NULL, NULL, NULL, ?18, ?19)
+             (path, title, artist, album, track_number, duration_secs, modified_secs, cover_data, cover_mime, cover_source_path, cover_source_mtime, file_hash, rarity, year, genre, date_added, source_kind, source_path, cue_path, segment_start_secs, segment_end_secs, album_artist, disc_number, cover_hash)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, CASE WHEN ?20 IS NOT NULL THEN ?8 END, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, NULL, NULL, NULL, ?18, ?19, ?20)
          ON CONFLICT(path) DO UPDATE SET
              title         = excluded.title,
              artist        = excluded.artist,
@@ -2033,7 +2055,9 @@ pub(crate) fn index_file(conn: &Connection, data_dir: &Path, abs: &Path) -> Resu
              duration_secs = excluded.duration_secs,
              modified_secs = excluded.modified_secs,
              cover_data    = excluded.cover_data,
-             cover_mime    = excluded.cover_mime,
+             cover_hash = COALESCE(tracks.manual_cover_hash, excluded.cover_hash, tracks.identified_cover_hash),
+             cover_mime = CASE WHEN tracks.manual_cover_hash IS NOT NULL THEN 'image/png'
+                 WHEN excluded.cover_hash IS NULL AND tracks.identified_cover_hash IS NULL THEN NULL ELSE ?8 END,
              cover_source_path = excluded.cover_source_path,
              cover_source_mtime = excluded.cover_source_mtime,
              file_hash     = excluded.file_hash,
@@ -2054,7 +2078,7 @@ pub(crate) fn index_file(conn: &Connection, data_dir: &Path, abs: &Path) -> Resu
             meta.track_number,
             meta.duration_secs,
             modified_secs,
-            cover_mime.clone(),
+            cover_mime,
             meta.cover_source_path,
             meta.cover_source_mtime,
             file_hash,
@@ -2066,16 +2090,11 @@ pub(crate) fn index_file(conn: &Connection, data_dir: &Path, abs: &Path) -> Resu
             rel,
             meta.album_artist.unwrap_or_default(),
             meta.disc_number,
+            cover_hash,
         ],
-    )?;
-    let track_id: i64 = conn.query_row(
-        "SELECT id FROM tracks WHERE path = ?1",
-        params![rel],
-        |row| row.get(0),
     )?;
     #[cfg(feature = "tracy")]
     drop(sqlite_span);
-    persist_track_cover(conn, data_dir, track_id, cover_data)?;
 
     if let Some(file_hash) = file_hash.as_deref() {
         remove_stale_tracks_with_same_hash(conn, data_dir, &rel, file_hash)?;
@@ -2133,6 +2152,7 @@ fn track_name_from_rel(rel: &str) -> String {
         .to_string()
 }
 
+#[cfg_attr(feature = "tracy", tracing::instrument(name = "library.index.mtime", target = "player_lib::profile", skip_all))]
 fn path_modified_secs(path: &Path) -> i64 {
     path.metadata()
         .and_then(|metadata| metadata.modified())
@@ -2145,6 +2165,7 @@ fn path_modified_secs(path: &Path) -> i64 {
         .unwrap_or(0)
 }
 
+#[cfg_attr(feature = "tracy", tracing::instrument(name = "library.index.sidecar_state", target = "player_lib::profile", skip_all))]
 fn sidecar_cover_state_matches(
     cached_cover_source_path: Option<&str>,
     cached_cover_source_mtime: i64,
@@ -2523,6 +2544,7 @@ fn cue_time_to_secs(value: &str) -> Option<f64> {
     Some(minutes * 60.0 + seconds + frames / 75.0)
 }
 
+#[cfg_attr(feature = "tracy", tracing::instrument(name = "library.index.read_cue", target = "player_lib::profile", skip_all))]
 fn read_cue_text(path: &Path) -> Result<String, BoxError> {
     let bytes = std::fs::read(path)?;
     match String::from_utf8(bytes) {
@@ -2656,6 +2678,7 @@ pub(crate) struct CueIndexResult {
     pub added: bool,
 }
 
+#[cfg_attr(feature = "tracy", tracing::instrument(name = "library.index.fingerprint_stat", target = "player_lib::profile", skip_all))]
 fn indexing_fingerprint(paths: &[&Path]) -> Option<String> {
     let mut fingerprint = String::new();
     for path in paths {
@@ -2666,6 +2689,7 @@ fn indexing_fingerprint(paths: &[&Path]) -> Option<String> {
     Some(fingerprint)
 }
 
+#[cfg_attr(feature = "tracy", tracing::instrument(name = "library.index.fingerprint_lookup", target = "player_lib::profile", skip_all))]
 fn cached_indexing_fingerprint(conn: &Connection, path: &str, fingerprint: &Option<String>) -> bool {
     fingerprint.as_ref().is_some_and(|fingerprint| {
         conn.query_row("SELECT fingerprint FROM indexing_fingerprints WHERE path=?1", [path],
@@ -2681,19 +2705,28 @@ fn save_indexing_fingerprint(conn: &Connection, path: &str, fingerprint: &Option
     Ok(())
 }
 
+pub(crate) fn index_cue_file(
+    conn: &Connection,
+    data_dir: &Path,
+    cue_abs: &Path,
+) -> Result<CueIndexResult, BoxError> {
+    index_cue_file_with_sidecars(conn, data_dir, cue_abs, None)
+}
+
 #[cfg_attr(
     feature = "tracy",
     tracing::instrument(
         name = "library.index.cue",
         target = "player_lib::profile",
-        skip(conn, data_dir),
+        skip(conn, data_dir, sidecars),
         fields(file = %cue_abs.display())
     )
 )]
-pub(crate) fn index_cue_file(
+fn index_cue_file_with_sidecars(
     conn: &Connection,
     data_dir: &Path,
     cue_abs: &Path,
+    mut sidecars: Option<&mut IndexSidecars>,
 ) -> Result<CueIndexResult, BoxError> {
     let cue_rel = rel_path(data_dir, cue_abs);
     let queued: Vec<(i64, String, String, Option<f64>, Option<f64>)> = {
@@ -2732,8 +2765,8 @@ pub(crate) fn index_cue_file(
     let mut source_paths = vec![cue_abs.to_path_buf()];
     for file in &sheet.files {
         let audio = resolve_cue_audio_path(cue_abs, &file.filename);
-        if let Some(cover) = find_sidecar_cover_candidate(data_dir, &audio) {
-            source_paths.push(cover.abs_path);
+        if let Some(cover) = index_sidecar(sidecars.as_deref_mut(), data_dir, &audio) {
+            source_paths.push(cover.abs_path.clone());
         }
         source_paths.push(audio);
     }
@@ -2775,10 +2808,10 @@ pub(crate) fn index_cue_file(
         // device's layout.  Including either path made every CUE segment look
         // new after a transfer and caused it to be downloaded again.
         let audio_content_hash = hash_file(&audio_abs).unwrap_or_else(|| audio_rel.clone());
-        let sidecar_cover = find_sidecar_cover_candidate(data_dir, &audio_abs);
-        let mut audio_meta = read_audio_meta(&audio_abs, sidecar_cover.as_ref());
+        let sidecar_cover = index_sidecar(sidecars.as_deref_mut(), data_dir, &audio_abs);
+        let mut audio_meta = read_audio_meta(&audio_abs, sidecar_cover.as_deref());
         let audio_duration = audio_meta.duration_secs;
-        let cover_data = audio_meta.cover_data.take();
+        let cover_hash = store_index_cover(data_dir, audio_meta.cover_data.take());
         let cover_mime = audio_meta.cover_mime.take();
         let cover_source_path = audio_meta.cover_source_path.take();
         let cover_source_mtime = audio_meta.cover_source_mtime;
@@ -2843,8 +2876,8 @@ pub(crate) fn index_cue_file(
                      (path, title, artist, album, track_number, duration_secs, modified_secs,
                       cover_data, cover_mime, cover_source_path, cover_source_mtime,
                       file_hash, rarity, year, genre, date_added, source_kind, source_path,
-                      cue_path, segment_start_secs, segment_end_secs, album_artist, disc_number)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)
+                      cue_path, segment_start_secs, segment_end_secs, album_artist, disc_number, cover_hash)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, CASE WHEN ?23 IS NOT NULL THEN ?8 END, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)
                  ON CONFLICT(path) DO UPDATE SET
                      title = CASE WHEN tracks.manually_edited != 0 THEN tracks.title ELSE excluded.title END,
                      artist = CASE WHEN tracks.manually_edited != 0 THEN tracks.artist ELSE excluded.artist END,
@@ -2855,7 +2888,9 @@ pub(crate) fn index_cue_file(
                      duration_secs = excluded.duration_secs,
                      modified_secs = excluded.modified_secs,
                      cover_data = excluded.cover_data,
-                     cover_mime = excluded.cover_mime,
+                     cover_hash = COALESCE(tracks.manual_cover_hash, excluded.cover_hash, tracks.identified_cover_hash),
+                     cover_mime = CASE WHEN tracks.manual_cover_hash IS NOT NULL THEN 'image/png'
+                         WHEN excluded.cover_hash IS NULL AND tracks.identified_cover_hash IS NULL THEN NULL ELSE ?8 END,
                      cover_source_path = excluded.cover_source_path,
                      cover_source_mtime = excluded.cover_source_mtime,
                      file_hash = excluded.file_hash,
@@ -2876,8 +2911,8 @@ pub(crate) fn index_cue_file(
                     track_number,
                     duration_secs,
                     modified_secs,
-                    cover_mime.clone(),
-                    cover_source_path.clone(),
+                    cover_mime,
+                    cover_source_path,
                     cover_source_mtime,
                     file_hash,
                     rarity,
@@ -2891,16 +2926,11 @@ pub(crate) fn index_cue_file(
                     end_secs,
                     album_artist,
                     sheet.disc_number,
+                    cover_hash,
                 ],
-            )?;
-            let track_id: i64 = conn.query_row(
-                "SELECT id FROM tracks WHERE path = ?1",
-                params![virtual_path],
-                |row| row.get(0),
             )?;
             #[cfg(feature = "tracy")]
             drop(sqlite_span);
-            persist_track_cover(conn, data_dir, track_id, cover_data.clone())?;
             visited.push(virtual_path);
         }
     }
@@ -4825,6 +4855,28 @@ mod tests {
     }
 
     #[test]
+    fn full_index_sidecars_remember_hits_and_misses_but_standalone_probes_are_fresh() {
+        let suffix = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("player-sidecar-cache-{suffix}"));
+        let album = root.join("album");
+        std::fs::create_dir_all(&album).unwrap();
+        let mut scan = IndexSidecars::default();
+        assert!(index_sidecar(Some(&mut scan), &root, &root.join("one.flac")).is_none());
+        std::fs::write(root.join("cover.jpg"), b"new").unwrap();
+        let sibling = root.join("two.flac");
+        assert!(index_sidecar(Some(&mut scan), &root, &sibling).is_none());
+        assert!(index_sidecar(None, &root, &sibling).is_some());
+        let cover = album.join("cover.png");
+        std::fs::write(&cover, b"old").unwrap();
+        let source = album.join("source.flac");
+        assert_eq!(index_sidecar(Some(&mut scan), &root, &source).unwrap().abs_path, cover);
+        std::fs::remove_file(&cover).unwrap();
+        assert!(index_sidecar(Some(&mut scan), &root, &source).is_some());
+        assert!(index_sidecar(None, &root, &source).is_none());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn indexing_is_idempotent_for_cue_and_regular_files() {
         let suffix = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
         let root = std::env::temp_dir().join(format!("player-index-idempotent-{suffix}"));
@@ -5019,17 +5071,29 @@ mod tests {
     fn identified_covers_survive_rescans_and_do_not_replace_existing_artwork() {
         let conn = Connection::open_in_memory().unwrap();
         init_schema(&conn).unwrap();
+        crate::waveform_cache::init(&conn).unwrap();
+        let suffix = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("player-cover-rescan-{suffix}"));
+        std::fs::create_dir(&root).unwrap();
+        let audio = root.join("empty.mp3");
+        std::fs::write(&audio, b"fixture").unwrap();
         conn.execute_batch("INSERT INTO tracks(id,path,cover_hash) VALUES (1,'empty.mp3',NULL),(2,'with-cover.mp3','existing-cover')").unwrap();
         let saved = apply_identified_metadata(&conn, 1, Some("Song"), None, None, Some("downloaded-cover")).unwrap();
         assert_eq!(saved.cover_hash.as_deref(), Some("downloaded-cover"));
-        persist_track_cover(&conn, Path::new("/unused"), 1, None).unwrap();
+        index_file(&conn, &root, &audio).unwrap();
         assert_eq!(get_track_by_id(&conn, 1).unwrap().cover_hash.as_deref(), Some("downloaded-cover"));
         let preserved = apply_identified_metadata(&conn, 2, None, Some("Artist"), None, Some("different-cover")).unwrap();
         assert_eq!(preserved.cover_hash.as_deref(), Some("existing-cover"));
         conn.execute("UPDATE tracks SET cover_hash='local-cover' WHERE id=1", []).unwrap();
         assert!(referenced_cover_hashes(&conn).unwrap().contains("downloaded-cover"));
-        persist_track_cover(&conn, Path::new("/unused"), 1, None).unwrap();
+        index_file(&conn, &root, &audio).unwrap();
         assert_eq!(get_track_by_id(&conn, 1).unwrap().cover_hash.as_deref(), Some("downloaded-cover"));
+        conn.execute("UPDATE tracks SET manually_edited=0, manual_cover_hash='manual' WHERE id=1", []).unwrap();
+        index_file(&conn, &root, &audio).unwrap();
+        let cover: (String, String) = conn.query_row("SELECT cover_hash,cover_mime FROM tracks WHERE id=1", [],
+            |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!(cover, ("manual".into(), "image/png".into()));
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

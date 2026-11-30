@@ -1,0 +1,10 @@
+ProductName:		macOS
+ProductVersion:		26.6.1
+BuildVersion:		25G76
+Apple M4 Pro
+609f10bf12a940032c901e1bb9027d86e7d5a3c5
+87d46e5700224639fe07b779ca96f812176c8533ccaf1f23afcabab9f78e2942  /tmp/native-wk.ze37u2/dist/assets/index-Bdrh9vDr.css
+99d035fddb54e08222e90c9f776797bc994bf863bfe876e230c64dc37a53f285  /tmp/native-wk.ze37u2/dist/assets/index-D0lHVbHW.js
+59f83f7c25ca9f5e7a80bd66f7cd9fce662bc9c62fe1560958d9d696faee6ab1  /tmp/native-wk.ze37u2/target/release/player
+2026-11-30T19:28:14.405007Z  INFO player_lib::library: library snapshot label="startup" data_dir=~/Library/Application Support/org.local.wkplayerbench/data db_path=~/Library/Application Support/org.local.wkplayerbench/data/app.db db_size=3338240 tracks=3000 playlists=1 smart_playlists=1 play_history=0
+2026-11-30 23:25:22 +0400 Wake                	Wake from Deep Idle [CDNVA] : due to smc.sysState.Wake(0x70070000) lid SMC.OutboxNotEmpty RTP.multi-touch/UserActivity Assertion Using BATT (Charge:100%)           

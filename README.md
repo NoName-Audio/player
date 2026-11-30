@@ -484,6 +484,12 @@ connections only and starts collecting on demand. Trigger **Reindex** in the app
 to capture directory walking, database lock waits, metadata and cover reads,
 file hashing, SQLite writes, CUE indexing, stale cleanup, and watcher batches.
 
+When comparing indexing changes, time `library.index.full_async` with the
+same files, first against an empty database and then against the populated
+database with no file changes. An empty database does not imply a cold OS
+file cache. Compare nested zones separately; adding their durations to the
+parent double-counts the work. These Rust zones do not measure WebView paint.
+
 ### Build desktop app
 
 Native builds compile libopus from source (see Prerequisites), so no separate

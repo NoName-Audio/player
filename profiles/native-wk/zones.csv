@@ -1,0 +1,9 @@
+name,src_file,src_line,total_ns,total_perc,counts,mean_ns,min_ns,max_ns,std_ns
+library.index.full_async,src/library.rs,1585,15284324709,50.833109,13,1175717285,1153011875,1359425708,55379113.666871
+library.index.walk_directory,src/library.rs,1600,44823165,0.149074,13,3447935,3172500,4194208,287075.787433
+library.index.remove_stale,src/library.rs,1689,5202210,0.017302,13,400170,371542,440083,18901.596198
+library.watcher.batch,src/library.rs,3140,28333,0.000094,1,28333,28333,28333,0.000000
+library.index.file,src/library.rs,1828,14786670102,49.177993,39000,379145,340000,694166,28037.223445
+library.cover.find_sidecar,src/library.rs,2168,2804289203,9.326597,39000,71904,63250,313958,9481.754767
+library.sqlite.wait_for_lock,src/library.rs,1696,2166,0.000007,13,166,41,334,74.415500
+library.sqlite.wait_for_lock,src/library.rs,1641,180592836,0.600622,38998,4630,41,111811958,618263.548623
