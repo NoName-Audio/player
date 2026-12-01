@@ -1,0 +1,50 @@
+name: Visual regression tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  visual-tests:
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+      - uses: pnpm/action-setup@v5
+        with:
+          version: 10
+      - uses: actions/setup-node@v6
+        with:
+          node-version: lts/*
+          cache: pnpm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: ./src-tauri -> target
+      - name: Install dependencies
+        run: |
+          command -v magick >/dev/null || brew install imagemagick
+          pnpm install --frozen-lockfile
+      - name: Compare native screenshots
+        id: compare
+        shell: bash
+        run: |
+          mkdir -p visual-results
+          node scripts/visual-test.mjs 2>&1 | tee visual-results/compare.log
+      - name: Upload visual failure artifacts
+        if: ${{ failure() && steps.compare.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-test-failure
+          path: |
+            tests/visual-baseline/*.png
+            visual-results/current/*.png
+            visual-results/diff/*.png
+            visual-results/compare.log
+          if-no-files-found: error
+          retention-days: 14

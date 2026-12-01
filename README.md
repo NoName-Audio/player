@@ -428,6 +428,29 @@ Demo mode uses a separate, seeded library and doesn't touch your own:
 pnpm tauri dev -- -- --demo
 ```
 
+### Visual regression tests (macOS)
+
+Run from an unlocked macOS GUI session with Screen Recording permission, Xcode
+Command Line Tools, the normal build dependencies, Python 3, and ImageMagick 7.
+Keep the display scale and OS appearance the same as for the baseline, and free
+loopback port `19476`. The runner launches a separate native player and seeds a
+temporary library; it does not use your music library.
+
+```bash
+node scripts/visual-test.mjs                  # compare against approved baselines
+node scripts/visual-test.mjs --update         # explicitly approve fresh captures
+```
+
+Use `--threshold` to set the Euclidean RGB cutoff (default `16`). Current images
+and transparent PNG masks are written to `visual-results/current` and
+`visual-results/diff`. A comparison with changed pixels exits nonzero. The mask
+contains opaque pink changed pixels and a translucent blue 10-pixel halo only.
+
+GitHub Actions runs the comparison on pull requests and pushes to `main`.
+On comparison failure, download `visual-test-failure` from the run’s Artifacts
+section. It contains the baselines, any captured screenshots and generated
+diffs, and the comparison log. CI never updates the baselines.
+
 ### Check and test
 
 ```bash
