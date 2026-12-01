@@ -737,7 +737,7 @@ onUnmounted(() => {
   border-radius: 3px 3px 0 0;
   background: linear-gradient(to top, var(--color-accent), color-mix(in srgb, var(--color-accent) 32%, transparent));
   transform-origin: bottom;
-  transition: transform 50ms linear;
+  transition: transform 67ms ease-out;
 }
 @media (prefers-reduced-motion: reduce) {
   .footer-spectrum { display: none; }

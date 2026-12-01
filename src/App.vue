@@ -1854,6 +1854,7 @@ function openPlayerArtist(name: string) {
   openArtist(name);
 }
 
+const SPECTRUM_POLL_INTERVAL_MS = 1000 / 30;
 let spectrumPollTimer: ReturnType<typeof setInterval> | null = null;
 let spectrumPollPending = false;
 let spectrumPollVersion = 0;
@@ -1898,7 +1899,7 @@ function startSpectrumPolling() {
   void refreshSpectrum(version);
   spectrumPollTimer = setInterval(() => {
     void refreshSpectrum(version);
-  }, 50);
+  }, SPECTRUM_POLL_INTERVAL_MS);
 }
 
 function stopSpectrumPolling(reset = true) {
