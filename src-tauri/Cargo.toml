@@ -21,6 +21,9 @@ tracy = ["dep:tracing-tracy"]
 native-video = ["dep:ffmpeg-next", "dep:time"]
 native-video-static = ["native-video", "ffmpeg-next/static", "ffmpeg-next/software-resampling"]
 
+[dev-dependencies]
+tempfile = "3"
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
@@ -40,6 +43,8 @@ rusqlite = { version = "0", features = ["bundled", "hooks"] }
 lofty = "0"
 notify = "6"
 walkdir = "2"
+cap-std = "4"
+cap-fs-ext = "4"
 base64 = "0.22"
 blake3 = "1"
 encoding_rs = "0.8"

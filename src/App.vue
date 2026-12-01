@@ -4530,6 +4530,9 @@ onUnmounted(() => {
           <button v-if="activeNav === 'home'" class="control-button control-button-compact import-files-action" @click="uploadFiles"><AppIcon name="folder" /> Add files</button>
           <div v-else id="debug-sql-header-actions" />
         </template>
+        <template v-else-if="isSettingsNav && settingsSection === 'cache'" #actions>
+          <div id="cache-header-actions" />
+        </template>
         <template v-else-if="activeNativePage" #actions>
           <button v-if="activeNativePage" class="control-button control-button-compact" :disabled="nativePageSubmitting" @click="submitNativePage">{{ activeNativePage.submitLabel }}</button>
         </template>

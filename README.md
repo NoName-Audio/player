@@ -204,6 +204,8 @@ does not open a permission prompt from the background.
 - Now-playing view with a Three.js/WebGL album card.
 - Dark and light themes (or following the system) with a choice of accent color and header gradient.
 - Settings page for library tools, audio output, device identity and sync, Soulseek, and appearance (theme, accent color, gradient, tint, reduced motion).
+- The cache manager shows how much cached data belongs to each player subsystem and plugin. Each bar shows a share of the total cache, not a share of disk capacity. Refresh to recalculate without modifying any files.
+  Use **Clear** on one entry or **Clear all** for all entries. Check the target in the confirmation before proceeding; refresh alone never deletes cache.
 - Appearance includes independent **Footer live spectrum** and **Seek waveform** switches, both on by default and saved on this device. Disabling seek waveforms keeps ordinary played/unplayed seek progress and background waveform caching; reduced motion only pauses live/decorative visuals, not static seek waveforms.
 - Seek progress moves smoothly between playback status updates without extra backend polling; pausing freezes it and seeking jumps directly to the selected position.
 - Footer track titles and artists scroll independently only when they exceed their available width, travelling just far enough to reveal the end before returning. Fitting text stays still; reduced motion disables this scrolling, and artist names remain clickable.

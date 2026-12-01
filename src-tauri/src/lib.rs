@@ -1,3 +1,4 @@
+mod cache_usage;
 pub mod about;
 pub mod audio;
 mod audio_codecs;
@@ -254,6 +255,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             greet,
+            cache_usage::get_cache_usage,
+            cache_usage::clear_cache,
             android_share_ready,
             plugins::plugins_list,
             plugins::android::plugins_android_discover,

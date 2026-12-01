@@ -1,7 +1,7 @@
 import { h, type Component, type FunctionalComponent } from 'vue';
 import {
   ArrowLeft, ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight,
-  CircleCheck, Download, ExternalLink, Fingerprint, FolderOpen, Headphones, Heart, House,
+  CircleCheck, Download, ExternalLink, Fingerprint, FolderOpen, HardDrive, Headphones, Heart, House,
   Info, LibraryBig, List, ListFilter, ListMusic, ListPlus, Menu, Minus,
   Palette, Pause, Pencil, Pin, Play, Plus, Radio, RefreshCw, Repeat, Repeat1, Search, SearchX,
   Settings, Shuffle, SkipBack, SkipForward, Speaker, Square, Trash2,
@@ -38,6 +38,7 @@ export const icons = {
   folder: FolderOpen,
 
   // Settings sections
+  cache: HardDrive,
   playback: Headphones,
   presence: Radio,
   appearance: Palette,

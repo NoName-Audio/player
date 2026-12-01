@@ -204,6 +204,38 @@ pub(crate) fn read_largest(data_dir: &Path, hash: &str) -> Option<Vec<u8>> {
     read_size(data_dir, hash, CoverSize::Medium).map(|(data, _)| data)
 }
 
+pub(crate) fn stored_hash(name: &std::ffi::OsStr) -> Option<&str> {
+    let name = name.to_str()?;
+    ["-128.jpg", "-512.jpg", ".svg"].into_iter()
+        .find_map(|suffix| name.strip_suffix(suffix)).filter(|hash| is_hash(hash))
+}
+
+/// Caller holds the live library connection lock and a nofollow-open .covers handle.
+pub(crate) fn purge_unused(conn: &rusqlite::Connection, dir: &cap_std::fs::Dir) -> Result<(), BoxError> {
+    // A demo library cannot establish ownership of files in the real cover store.
+    if conn.path().unwrap_or("").is_empty() { return Ok(()); }
+    let mut stmt = conn.prepare("SELECT cover_hash FROM tracks WHERE cover_hash IS NOT NULL
+        UNION SELECT identified_cover_hash FROM tracks WHERE identified_cover_hash IS NOT NULL
+        UNION SELECT manual_cover_hash FROM tracks WHERE manual_cover_hash IS NOT NULL")?;
+    let retained = stmt.query_map([], |r| r.get::<_, String>(0))?.collect::<Result<HashSet<_>, _>>()?;
+    for entry in dir.entries()? {
+        let name = entry?.file_name();
+        let Some(hash) = stored_hash(&name) else { continue };
+        if retained.contains(hash) { continue; }
+        let metadata = match dir.symlink_metadata(&name) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            other => other?,
+        };
+        if metadata.is_file() && metadata.modified()?.into_std().elapsed().is_ok_and(|age| age >= PRUNE_MIN_AGE) {
+            match dir.remove_file(&name) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                other => other?,
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Deletes stored covers whose hash isn't in `referenced`. This includes
 /// files left over from the old one-file-per-track layout.
 pub(crate) fn prune_unused(data_dir: &Path, referenced: &HashSet<String>) -> usize {
@@ -307,6 +339,40 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn purge_removes_only_old_orphan_variants() {
+        let root = temp_data_dir("purge");
+        let covers = store_dir(&root);
+        std::fs::create_dir(&covers).unwrap();
+        let db = rusqlite::Connection::open(root.join("library.db")).unwrap();
+        db.execute_batch("CREATE TABLE tracks(cover_hash TEXT, identified_cover_hash TEXT, manual_cover_hash TEXT)").unwrap();
+        let hashes = ["a", "b", "c", "d", "e"].map(|s| s.repeat(64));
+        db.execute("INSERT INTO tracks VALUES (?1,?2,?3)", [&hashes[0], &hashes[1], &hashes[2]]).unwrap();
+        for (i, hash) in hashes.iter().enumerate() {
+            let file = std::fs::File::create(covers.join(format!("{hash}.svg"))).unwrap();
+            if i != 4 { file.set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap(); }
+        }
+        let unknown = covers.join(format!("{}-original.jpg", hashes[3]));
+        std::fs::File::create(&unknown).unwrap().set_modified(std::time::SystemTime::UNIX_EPOCH).unwrap();
+        #[cfg(unix)]
+        let link = {
+            let path = covers.join(format!("{}-128.jpg", hashes[3]));
+            std::os::unix::fs::symlink(&unknown, &path).unwrap();
+            path
+        };
+        let dir = cap_std::fs::Dir::open_ambient_dir(&covers, cap_std::ambient_authority()).unwrap();
+        purge_unused(&db, &dir).unwrap();
+        for (i, hash) in hashes.iter().enumerate() {
+            assert_eq!(covers.join(format!("{hash}.svg")).exists(), i != 3);
+        }
+        assert!(unknown.exists());
+        #[cfg(unix)]
+        assert!(link.is_symlink());
+        drop(dir);
+        drop(db);
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     fn png(width: u32, height: u32) -> Vec<u8> {

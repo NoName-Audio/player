@@ -24,6 +24,7 @@ import PluginImage from '../plugins/components/PluginImage.vue';
 import type { PluginManifest } from '../plugins/types';
 import type { AppIconName } from '../icons';
 import DebugSqlPanel from './DebugSqlPanel.vue';
+import CacheManager from './CacheManager.vue';
 
 const props = defineProps<{
   section: SettingsSection | null;
@@ -262,6 +263,8 @@ onMounted(() => { void loadConfig(); });
               <div class="settings-group"><h3>Local network</h3><div class="setting-row"><div><h4>LAN sync</h4><p>Sync music, playlists and listening history with Players on the same network.</p></div><SettingsToggle :model-value="syncEnabled" label="LAN sync" :aria-busy="syncBusy" :disabled="syncBusy" @update:model-value="emit('toggleSync')" /></div><p v-if="syncError" class="error" role="alert">{{ syncError }}</p><div class="setting-row"><div><h4>{{ syncActive ? 'Sync in progress' : syncEnabled ? 'Sync is on' : 'Sync is off' }}</h4><p>{{ peersCount }} {{ peersCount === 1 ? 'device' : 'devices' }} found on your network.</p></div><button class="control-button icon-label" @click="emit('devices')">Open devices <AppIcon name="go" /></button></div></div>
           </template>
         </template>
+
+        <CacheManager v-else-if="selected === 'cache'" />
 
         <div v-else-if="selected === 'plugins'" class="settings-group">
           <div class="settings-section-heading">

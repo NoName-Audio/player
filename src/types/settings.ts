@@ -2,6 +2,7 @@ import type { AppIconName } from '../icons';
 
 export const SETTINGS_SECTIONS = [
   { id: 'library', label: 'Library', description: 'Music folder and library tools', icon: 'library' },
+  { id: 'cache', label: 'Cache Manager', description: 'Player and plugin cache usage', icon: 'cache' },
   { id: 'playback', label: 'Playback', description: 'Audio output and sample rate', icon: 'playback' },
   { id: 'devices', label: 'Devices & Sync', description: 'Device identity and local network', icon: 'network' },
   { id: 'plugins', label: 'Plugins', description: 'Install and manage extensions', icon: 'settings' },

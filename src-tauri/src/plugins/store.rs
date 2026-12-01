@@ -13,6 +13,7 @@ struct Registry {
     packages: BTreeMap<String, Arc<Package>>,
     fingerprints: BTreeMap<String, String>,
     records: BTreeMap<String, Record>,
+    active_this_session: std::collections::BTreeSet<String>,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -170,6 +171,7 @@ impl PluginState {
             }
             if record.enabled {
                 record.generation = record.generation.wrapping_add(1);
+                inner.active_this_session.insert(id.clone());
             }
         }
         Ok(Self {
@@ -201,6 +203,9 @@ impl PluginState {
         let _writer = self.writer.lock().map_err(|e| e.to_string())?;
         let mut next = self.inner.lock().map_err(|e| e.to_string())?.clone();
         let result = f(&mut next)?;
+        for (id, r) in &next.records {
+            if r.enabled && !next.active_this_session.contains(id) { next.active_this_session.insert(id.clone()); }
+        }
         let bytes = serde_json::to_vec(&PersistedRegistry {
             packages: next.fingerprints.clone(),
             records: next.records.clone(),
@@ -208,6 +213,11 @@ impl PluginState {
         write_atomic(&self.root.join("registry.json"), &bytes)?;
         *self.inner.lock().map_err(|e| e.to_string())? = next;
         Ok(result)
+    }
+    pub(crate) fn with_inactive_cache<T>(&self, id: &str, action: impl FnOnce() -> T) -> Result<Option<T>, String> {
+        let registry = self.inner.lock().map_err(|e| e.to_string())?;
+        if registry.active_this_session.contains(id) { return Ok(None); }
+        Ok(Some(action()))
     }
     pub fn package(&self, id: &str) -> Result<Arc<Package>, String> {
         self.inner

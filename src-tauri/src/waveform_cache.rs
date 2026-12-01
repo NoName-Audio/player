@@ -30,6 +30,15 @@ pub(crate) fn init(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Invalidate successes and cached failures, atomically scheduling their replacement.
+pub(crate) fn purge(conn: &Connection) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute("INSERT OR IGNORE INTO waveform_jobs(track_id)
+        SELECT t.id FROM tracks t JOIN track_waveforms w ON w.track_id=t.id", [])?;
+    tx.execute("DELETE FROM track_waveforms", [])?;
+    tx.commit()
+}
+
 #[derive(Clone)]
 struct SourceTrack { id: i64, source: String, hash: Option<String>, modified: i64, start: f64, end: Option<f64> }
 impl SourceTrack {
@@ -138,6 +147,19 @@ mod tests {
         for _ in 0..1024 { data.extend(amplitude.to_le_bytes()); }
         data
     }
+    #[test]
+    fn purge_requeues_results_without_losing_pending_jobs() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE tracks(id INTEGER PRIMARY KEY,path TEXT,source_path TEXT,file_hash TEXT,modified_secs INTEGER,segment_start_secs REAL,segment_end_secs REAL);").unwrap();
+        init(&db).unwrap();
+        db.execute_batch("INSERT INTO tracks(id) VALUES(1),(2),(3);
+            DELETE FROM waveform_jobs WHERE track_id < 3;
+            INSERT INTO track_waveforms VALUES(1,2,'success',X'10'),(2,2,'failure',NULL);").unwrap();
+        purge(&db).unwrap();
+        assert_eq!(db.query_row("SELECT count(*) FROM track_waveforms", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        assert_eq!(db.query_row("SELECT count(*) FROM waveform_jobs", [], |r| r.get::<_, i64>(0)).unwrap(), 3);
+    }
+
     #[test]
     fn selected_track_precedes_backfill_without_decoding_on_read() {
         let db = Connection::open_in_memory().unwrap();
