@@ -163,7 +163,7 @@ does not open a permission prompt from the background.
 - Local MP4, M4V, and WebM video appears behind the playback controls. Now Playing fills the app window with uncropped video, without album art or beat-reactive blur. Hover over the bottom controls, use keyboard focus, or tap the video to reveal playback controls. Hover over the top-right corner to reveal the close button; tapping the video or focusing the button also reveals it. Swiping down closes the view. Video follows native audio and requires WebView codec support.
 - Seek, pause, resume, stop, and volume control.
 - Output device and sample rate selection.
-- Queue with shuffle, repeat, and up-next, across lists of any length.
+- Shuffle plays eligible tracks without replacement while loading more pages as needed. The library starts a new shuffled cycle when exhausted; playlists stop unless repeat is enabled. Switching shuffle changes Up Next without interrupting the current track.
 - Click the heart in the playback footer to save a YouTube preview to the library and mark it as liked.
 - Beat detection and real-time audio spectrum above the controls footer, shared with the detail visuals; hidden while paused, seeking, in background tabs, or with reduced motion.
 

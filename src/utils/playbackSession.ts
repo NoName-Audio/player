@@ -10,6 +10,7 @@ export interface SavedPlaybackContext {
   sourceIndex: number;
   pagedSource: unknown;
   shuffled: boolean;
+  shuffleSeenIds?: number[];
   repeat: number;
   remotePeer: { name: string; host: string; port: number; addresses: string[] } | null;
 }
@@ -26,6 +27,7 @@ export function readPlaybackContext(raw: string | null): SavedPlaybackContext | 
       || typeof value.sourceId !== 'string' || !Number.isSafeInteger(value.trackId)
       || !['library', 'playlist', 'recent', 'plugin'].includes(value.source)
       || !ids(value.sourceIds) || !ids(value.queueIds) || !Number.isSafeInteger(value.sourceIndex)
+      || (value.shuffleSeenIds !== undefined && !ids(value.shuffleSeenIds))
       || value.sourceIndex < -1 || value.sourceIndex >= Math.max(1, value.sourceIds.length)
       || typeof value.shuffled !== 'boolean' || ![0, 1, 2].includes(value.repeat)) return null;
     if (value.remotePeer !== null && (typeof value.remotePeer?.name !== 'string' || typeof value.remotePeer?.host !== 'string'

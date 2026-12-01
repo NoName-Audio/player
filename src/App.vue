@@ -1483,7 +1483,6 @@ watch(
 watch(showDuplicateTracks, async (show) => {
   if (!show) {
     queue.value = queue.value.filter((track) => !track.is_duplicate);
-    queuePlaylistTracks.value = queuePlaylistTracks.value.filter((track) => !track.is_duplicate);
   }
 
   refillQueue();
@@ -2211,6 +2210,46 @@ function sourceList(src: QueueSource): Track[] {
     : filterDuplicateTracks(libraryFlatList.value);
 }
 
+// IDs reserved in the cycle at the tail of the visible queue (not just played IDs).
+const shuffleSeen = new Set<number>();
+
+function resetUpcomingQueue() {
+  const current = nowPlaying.value;
+  shuffleSeen.clear();
+  queue.value = [];
+  if (!current) return;
+  shuffleSeen.add(current.id);
+  queueSourceIndex.value = sourceList(queueSource.value).findIndex(track => track.id === current.id);
+  refillQueue();
+}
+
+function refillShuffleQueue(list: Track[]) {
+  const eligible = new Map<number, number>();
+  list.forEach((track, index) => {
+    if (showDuplicateTracks.value || !track.is_duplicate) eligible.set(track.id, index);
+  });
+  if (!eligible.size) return;
+  let bag = [...eligible.keys()].filter(id => !shuffleSeen.has(id));
+  while (queue.value.length < 5) {
+    if (!bag.length) {
+      if (queuedSourceHasMore() || ((queueSource.value === 'playlist' || queueSource.value === 'plugin') && repeatMode.value !== 1)) return;
+      shuffleSeen.clear();
+      bag = [...eligible.keys()];
+    }
+    // Sample without replacement; avoid the last reserved track across a cycle boundary.
+    const previous = queue.value[queue.value.length - 1]?.id ?? nowPlaying.value?.id;
+    const avoid = bag.length > 1 && previous !== undefined ? bag.indexOf(previous) : -1;
+    let pick = Math.floor(Math.random() * (bag.length - Number(avoid >= 0)));
+    if (avoid >= 0 && pick >= avoid) pick++;
+    const id = bag[pick];
+    bag[pick] = bag[bag.length - 1];
+    bag.pop();
+    shuffleSeen.add(id);
+    queueSourceIndex.value = eligible.get(id)!;
+    queue.value.push(list[queueSourceIndex.value]);
+  }
+}
+
 /** Fill the queue up to 5 upcoming tracks from the source */
 function refillQueue() {
   if (repeatMode.value === 2 && nowPlaying.value) {
@@ -2220,6 +2259,7 @@ function refillQueue() {
   }
   const list = sourceList(queueSource.value);
   if (!list.length) return;
+  if (isShuffled.value) return refillShuffleQueue(list);
   let attempts = 0;
   const maxAttempts = Math.max(list.length * 2, 8);
   while (queue.value.length < 5 && attempts < maxAttempts) {
@@ -2358,7 +2398,7 @@ async function playTrackFrom(src: QueueSource, index: number) {
     queuedPagedSource.value = null;
   }
   const list = sourceList(src);
-  if (!list.length) return;
+  if (!list[index]) return;
   bumpPlaybackTransitionSequence();
   const contentScrollTop = contentRef.value?.scrollTop ?? null;
   const wasPlaying = isPlaying.value;
@@ -2367,10 +2407,7 @@ async function playTrackFrom(src: QueueSource, index: number) {
   nowPlaying.value = track;
   duration.value = track.duration_secs || 0;
   currentTime.value = 0;
-  // rebuild queue starting after this index
-  queueSourceIndex.value = index;
-  queue.value = [];
-  refillQueue();
+  resetUpcomingQueue();
   await playTrackOnCurrentOutput(track, wasPlaying, 0);
   if (!wasPlaying) {
     isPlaying.value = false;
@@ -2388,10 +2425,13 @@ async function playTrackFrom(src: QueueSource, index: number) {
 async function playNext() {
   if (playbackRestoring.value && playbackRestorePromise) await playbackRestorePromise;
   bumpPlaybackTransitionSequence();
-  if (!queue.value.length) {
-    if (await loadNextQueuedSourcePage()) {
-      refillQueue();
-    }
+  if (!queue.value.length && queuedPageLoading.value) return;
+  while (!queue.value.length && queuedSourceHasMore()) {
+    const source = queuedPagedSource.value;
+    const loaded = await loadNextQueuedSourcePage();
+    if (source !== queuedPagedSource.value) return;
+    if (!loaded) break;
+    refillQueue();
   }
   if (!queue.value.length) {
     isPlaying.value = false;
@@ -2423,7 +2463,7 @@ async function playPrev() {
     await seekCurrentOutput(0);
     return;
   }
-  const list = sourceList(queueSource.value);
+  const list = sourceList(queueSource.value).filter(track => showDuplicateTracks.value || !track.is_duplicate);
   if (!list.length) return;
   const curIdx = list.findIndex(t => t.id === nowPlaying.value?.id);
   const prevIdx = curIdx > 0 ? curIdx - 1 : list.length - 1;
@@ -2431,9 +2471,7 @@ async function playPrev() {
   nowPlaying.value = track;
   duration.value = track.duration_secs || 0;
   currentTime.value = 0;
-  queueSourceIndex.value = prevIdx;
-  queue.value = [];
-  refillQueue();
+  resetUpcomingQueue();
   isPlaying.value = true;
   await playTrackOnCurrentOutput(track, true, 0);
   await refreshPlaybackState();
@@ -2546,10 +2584,15 @@ function savePlaybackContext() {
     sourceIds: source.map(track => track.id), queueIds: queue.value.filter(track => track.id > 0).map(track => track.id),
     sourceIndex: queueSourceIndex.value, pagedSource: queuedPagedSource.value,
     shuffled: isShuffled.value, repeat: repeatMode.value,
+    shuffleSeenIds: isShuffled.value ? source.map(track => track.id).filter(id => shuffleSeen.has(id)) : undefined,
     remotePeer: peer ? { name: peer.name, host: peer.host, port: peer.port, addresses: peer.addresses } : null,
   };
   try { sessionStorage.setItem(PLAYBACK_SESSION_KEY, JSON.stringify(snapshot)); } catch { /* Playback still works if session storage is unavailable. */ }
 }
+
+watch([isShuffled, repeatMode], () => {
+  if (!playbackRestoring.value) resetUpcomingQueue();
+}, { flush: 'sync' });
 
 watch([nowPlaying, nativePlaybackSourceId, queue, queueSource, queueSourceIndex, queuedPagedSource,
   queueLibraryTracks, queuePlaylistTracks, queuePluginTracks, recentTracks, isShuffled, repeatMode, remoteOutputPeer], () => {
@@ -2610,8 +2653,9 @@ async function restorePlaybackSession() {
       queueSource.value = context.source;
       queueLibraryTracks.value = context.source === 'library' ? source : [];
       queuePlaylistTracks.value = context.source === 'playlist' ? source : [];
+      queuePluginTracks.value = context.source === 'plugin' ? source : [];
       if (context.source === 'recent') recentTracks.value = source;
-      queue.value = restore(context.queueIds);
+      queue.value = restore(context.queueIds).filter(item => showDuplicateTracks.value || !item.is_duplicate);
       queueSourceIndex.value = Math.max(-1, source.findIndex(track => track.id === context!.sourceIds[context!.sourceIndex]));
       const paged = context.pagedSource as QueuedPagedSource | null;
       // Paged source rules are reloaded from saved playlists, rather than trusting cached definitions.
@@ -2628,6 +2672,9 @@ async function restorePlaybackSession() {
       if (context.source === 'library' && !queuedPagedSource.value) queuedPagedSource.value = { kind: 'library', query: '', includeDuplicates: showDuplicateTracks.value, hasMore: false };
       isShuffled.value = context.shuffled;
       repeatMode.value = context.repeat;
+      shuffleSeen.clear();
+      for (const id of context.shuffleSeenIds ?? [track.id, ...context.queueIds]) shuffleSeen.add(id);
+      refillQueue();
     } else if (track.plugin_source) {
       queueSource.value = 'plugin'; queuePluginTracks.value = [track]; queue.value = [];
       queueSourceIndex.value = 0; queuedPagedSource.value = null;
@@ -4011,6 +4058,7 @@ const pluginHost = createPluginHost({
     const track = pluginTrack(source.resource, source.sourceToken, plugin.generation);
     await playTrackLocally(track, true); nowPlaying.value = track; duration.value = track.duration_secs || 0; currentTime.value = 0;
     queueSource.value = 'plugin'; queuePluginTracks.value = [track]; queueSourceIndex.value = 0; queue.value = []; queuedPagedSource.value = null;
+    resetUpcomingQueue();
     isPlaying.value = true; await refreshPlaybackState(); startTicker(); syncAndroid();
   },
   async adopt(pluginId, resourceId, track) {
@@ -4032,6 +4080,9 @@ const pluginHost = createPluginHost({
 });
 function adoptPluginTrack(pluginId: string, resourceId: string, track: Track) {
   const replace = (item: Track) => item.plugin_source?.resource.pluginId === pluginId && item.plugin_source.resource.resourceId === resourceId ? track : item;
+  for (const item of queuePluginTracks.value) {
+    if (item !== track && replace(item) === track && shuffleSeen.delete(item.id)) shuffleSeen.add(track.id);
+  }
   if (nowPlaying.value) nowPlaying.value = replace(nowPlaying.value);
   queuePluginTracks.value = queuePluginTracks.value.map(replace);
   queue.value = queue.value.map(replace);
