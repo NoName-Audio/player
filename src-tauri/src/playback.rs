@@ -280,6 +280,59 @@ pub struct PlaybackState {
     inner: Arc<Shared>,
 }
 
+#[cfg(target_os = "android")]
+static SERVICE_ENGINE: Mutex<std::sync::Weak<Shared>> = Mutex::new(std::sync::Weak::new());
+
+#[cfg(any(test, target_os = "android"))]
+fn service_transport(
+    requested: bool,
+    available: impl Fn() -> bool,
+    playing: impl Fn() -> bool,
+    apply: impl FnOnce(bool),
+) -> i32 {
+    if !available() {
+        return -1;
+    }
+    if requested != playing() {
+        apply(requested);
+    }
+    if available() { i32::from(playing()) } else { -1 }
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+pub extern "system" fn Java_dev_verncat_player_MediaPlaybackService_setLocalPlaying(
+    _env: jni::JNIEnv,
+    _service: jni::objects::JObject,
+    playing: jni::sys::jboolean,
+) -> jni::sys::jint {
+    std::panic::catch_unwind(|| {
+        let inner = SERVICE_ENGINE.lock().ok().and_then(|engine| engine.upgrade());
+        let Some(inner) = inner else { return -1 };
+        let engine = PlaybackState { inner };
+        service_transport(
+            playing != 0,
+            || !engine.is_stopped() && !engine.is_finished()
+                && engine.inner.current_source.lock().unwrap().is_some(),
+            || engine.is_playing(),
+            |play| if play { engine.resume() } else { engine.pause() },
+        )
+    }).unwrap_or(-1)
+}
+
+#[cfg(test)]
+#[test]
+fn service_resume_reports_engine_result_not_requested_state() {
+    use std::cell::Cell;
+    let playing = Cell::new(false);
+    let apply = |requested| playing.set(requested);
+    assert_eq!(service_transport(true, || false, || playing.get(), |_| panic!()), -1);
+    assert_eq!(service_transport(true, || true, || playing.get(), |_| {}), 0);
+    assert_eq!(service_transport(true, || true, || playing.get(), apply), 1);
+    assert_eq!(service_transport(true, || true, || playing.get(), |_| panic!()), 1);
+    assert_eq!(service_transport(false, || true, || playing.get(), apply), 0);
+}
+
 #[derive(Clone, Debug, serde::Serialize)]
 struct DecodeSource {
     track_id: Option<i64>,
@@ -414,6 +467,11 @@ struct Shared {
 }
 
 impl PlaybackState {
+    #[cfg(target_os = "android")]
+    pub(crate) fn register_media_service(&self) {
+        *SERVICE_ENGINE.lock().unwrap() = Arc::downgrade(&self.inner);
+    }
+
     pub fn new(app_handle: tauri::AppHandle) -> Self {
         Self {
             inner: Arc::new(Shared {

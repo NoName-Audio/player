@@ -230,6 +230,8 @@ pub fn run() {
             let sync_enabled = device_settings.sync_enabled;
             let playback_state = playback::PlaybackState::new(app.handle().clone());
             playback_state.set_normalize(device_settings.normalize_volume);
+            #[cfg(target_os = "android")]
+            playback_state.register_media_service();
             app.manage(library);
             app.manage(audio::AudioState::new());
             app.manage(playback_state);

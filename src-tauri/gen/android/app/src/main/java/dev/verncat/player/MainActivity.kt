@@ -120,12 +120,13 @@ class MainActivity : TauriActivity() {
 
             /** Called from JS when track/play state changes — starts/updates foreground service. */
             @JavascriptInterface
-            fun updatePlayback(title: String, artist: String, isPlaying: Boolean, positionSec: Long, durationSec: Long) {
+            fun updatePlayback(title: String, artist: String, isPlaying: Boolean, positionSec: Long, durationSec: Long, local: Boolean) {
                 val intent = Intent(this@MainActivity, MediaPlaybackService::class.java).apply {
                     action = MediaPlaybackService.ACTION_UPDATE
                     putExtra(MediaPlaybackService.EXTRA_TITLE, title)
                     putExtra(MediaPlaybackService.EXTRA_ARTIST, artist)
                     putExtra(MediaPlaybackService.EXTRA_IS_PLAYING, isPlaying)
+                    putExtra(MediaPlaybackService.EXTRA_LOCAL, local)
                     putExtra(MediaPlaybackService.EXTRA_POSITION, positionSec * 1000L)
                     putExtra(MediaPlaybackService.EXTRA_DURATION, durationSec * 1000L)
                 }

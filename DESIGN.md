@@ -699,7 +699,7 @@ Key responsibilities:
 
 Bridge methods exposed to JS:
 
-- `updatePlayback(title, artist, isPlaying, positionSec, durationSec)`
+- `updatePlayback(title, artist, isPlaying, positionSec, durationSec, local)`
 - `stopPlayback()`
 - `openFolder(relativePath)`
 - `shareFile(relativePath)`
@@ -713,17 +713,15 @@ Responsibilities:
 - Maintain current title, artist, play/pause state, position, and duration.
 - Publish a foreground media notification.
 - Maintain a MediaSession with play/pause/next/previous/seek actions.
-- Forward notification actions back into the WebView through `MainActivity.sendToJs(...)`.
+- Apply local play/pause commands to the Rust playback engine without waiting for the WebView, then ask Vue to refresh its state. Remote commands, queue navigation, and seek remain routed through Vue.
 
 ### 12.4 Frontend/native contract
 
-The Android notification is not driven directly by Rust playback state. Instead:
+Playback state and queue metadata have different owners:
 
 - Vue owns queue semantics and user-visible track identity.
 - Vue calls `syncAndroid()` whenever the visible playback state changes.
-- Native Android surfaces then mirror the frontend's notion of the current track.
-
-This is an intentional consequence of frontend-owned queue behavior: the native layer mirrors the UI state rather than independently deriving playlist flow.
+- A local MediaSession play/pause command updates Android's state from the native engine result. On foreground return, Vue reads playback status rather than replaying the command.
 
 ## 13. Events and Data Flow
 

@@ -2251,7 +2251,8 @@ function syncAndroid() {
       currentTrack.value.artist,
       isPlaying.value,
       currentTime.value,
-      duration.value
+      duration.value,
+      !remoteOutputPeer.value
     );
   } else {
     bridge.stopPlayback?.();
@@ -2921,33 +2922,22 @@ async function togglePlay() {
   syncAndroid();
 }
 
-async function syncPlaybackStateForMediaControl() {
-  try {
-    await refreshPlaybackState();
-  } catch (_) {}
-}
-
-async function toggleFromMediaControl() {
-  await syncPlaybackStateForMediaControl();
-  await togglePlay();
-}
-
-async function playFromMediaControl() {
-  await syncPlaybackStateForMediaControl();
-  if (!isPlaying.value) {
-    await togglePlay();
+async function reconcileMediaControl() {
+  if (playbackRestoring.value && playbackRestorePromise) await playbackRestorePromise;
+  const status = await refreshPlaybackState();
+  if (status.playing || status.finished) {
+    if (!ticker) startTicker();
   } else {
-    syncAndroid();
+    stopTicker();
   }
+  syncAndroid();
 }
 
-async function pauseFromMediaControl() {
-  await syncPlaybackStateForMediaControl();
-  if (isPlaying.value) {
-    await togglePlay();
-  } else {
-    syncAndroid();
-  }
+async function setPlayingFromMediaControl(playing: boolean) {
+  if (playbackRestoring.value && playbackRestorePromise) await playbackRestorePromise;
+  if (playing) await resumeCurrentOutput();
+  else await pauseCurrentOutput();
+  await reconcileMediaControl();
 }
 
 const savingFooterPreview = ref(false);
@@ -3402,6 +3392,7 @@ function onWindowFocus() {
 function onDocumentVisibilityChange() {
   spectrumDocumentVisible.value = document.visibilityState === 'visible';
   if (document.visibilityState === 'visible') {
+    if (nowPlaying.value) void reconcileMediaControl().catch(console.warn);
     void loadAppData('resume');
   }
 }
@@ -4331,9 +4322,9 @@ onMounted(() => {
   (window as any)._onAndroidFilesPicked = importPickedPaths;
   // Android media controls: _mediaControl is called by the native notification buttons
   (window as any)._mediaControl = async (action: string) => {
-    if (action === 'toggle')     { await toggleFromMediaControl(); }
-    else if (action === 'play')       { await playFromMediaControl(); }
-    else if (action === 'pause') { await pauseFromMediaControl(); }
+    if (action === 'refresh') { await reconcileMediaControl(); }
+    else if (action === 'toggle') { await setPlayingFromMediaControl(!(await refreshPlaybackState()).playing); }
+    else if (action === 'play' || action === 'pause') { await setPlayingFromMediaControl(action === 'play'); }
     else if (action === 'next')  { await playNext(); }
     else if (action === 'prev')  { await playPrev(); }
     else if (action.startsWith('seek:')) {

@@ -22,6 +22,7 @@ class MediaPlaybackService : Service() {
     private var currentTitle = ""
     private var currentArtist = ""
     private var currentIsPlaying = false
+    private var local = false
     private var currentPositionMs = 0L
     private var currentDurationMs = 0L
     private var started = false
@@ -39,6 +40,7 @@ class MediaPlaybackService : Service() {
         const val EXTRA_POSITION   = "position"
         const val EXTRA_DURATION   = "duration"
         const val CHANNEL_ID = "player_playback"
+        const val EXTRA_LOCAL = "local"
         const val NOTIF_ID   = 1
     }
 
@@ -52,14 +54,31 @@ class MediaPlaybackService : Service() {
         )
         mediaSession = MediaSession(this, "PlayerSession").apply {
             setCallback(object : MediaSession.Callback() {
-                override fun onPlay()                = forward("play")
-                override fun onPause()               = forward("pause")
+                override fun onPlay()                = requestPlayback(true)
+                override fun onPause()               = requestPlayback(false)
                 override fun onSkipToNext()          = forward("next")
                 override fun onSkipToPrevious()      = forward("prev")
                 override fun onSeekTo(pos: Long)     = forward("seek:${pos / 1000}")
             })
             isActive = true
         }
+    }
+
+    private external fun setLocalPlaying(playing: Boolean): Int
+
+    private fun requestPlayback(playing: Boolean, remoteAction: String = if (playing) "play" else "pause") {
+        if (!local) {
+            forward(remoteAction)
+            return
+        }
+        currentIsPlaying = when (setLocalPlaying(playing)) {
+            1 -> true
+            0 -> false
+            else -> return
+        }
+        updatePlaybackState()
+        if (started) nm.notify(NOTIF_ID, buildNotification())
+        forward("refresh")
     }
 
     private fun forward(action: String) {
@@ -72,14 +91,20 @@ class MediaPlaybackService : Service() {
                 currentTitle      = intent.getStringExtra(EXTRA_TITLE)     ?: currentTitle
                 currentArtist     = intent.getStringExtra(EXTRA_ARTIST)    ?: currentArtist
                 currentIsPlaying  = intent.getBooleanExtra(EXTRA_IS_PLAYING, currentIsPlaying)
+                local = intent.getBooleanExtra(EXTRA_LOCAL, false)
                 currentPositionMs = intent.getLongExtra(EXTRA_POSITION, currentPositionMs)
                 currentDurationMs = intent.getLongExtra(EXTRA_DURATION, currentDurationMs)
             }
             ACTION_PREV  -> forward("prev")
             ACTION_NEXT  -> forward("next")
-            ACTION_TOGGLE -> forward("toggle")
-            ACTION_PLAY  -> forward("play")
-            ACTION_PAUSE -> { currentIsPlaying = false; forward("pause") }
+            ACTION_TOGGLE, ACTION_PLAY, ACTION_PAUSE -> {
+                when (intent.action) {
+                    ACTION_TOGGLE -> requestPlayback(!currentIsPlaying, "toggle")
+                    ACTION_PLAY -> requestPlayback(true)
+                    ACTION_PAUSE -> requestPlayback(false)
+                }
+                if (started) return START_STICKY
+            }
         }
         updateSession()
         val notif = buildNotification()
@@ -104,15 +129,19 @@ class MediaPlaybackService : Service() {
                 .putLong(MediaMetadata.METADATA_KEY_DURATION, currentDurationMs)
                 .build()
         )
+        updatePlaybackState()
+    }
+
+    private fun updatePlaybackState() {
         val state = if (currentIsPlaying) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED
         mediaSession.setPlaybackState(
             PlaybackState.Builder()
                 .setActions(
-                    PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
+                    PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
                     PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or
                     PlaybackState.ACTION_SEEK_TO
                 )
-                .setState(state, currentPositionMs, 1f)
+                .setState(state, currentPositionMs, if (currentIsPlaying) 1f else 0f)
                 .build()
         )
     }
