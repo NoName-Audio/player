@@ -165,7 +165,7 @@ does not open a permission prompt from the background.
 - Output device and sample rate selection.
 - Shuffle plays eligible tracks without replacement while loading more pages as needed. The library starts a new shuffled cycle when exhausted; playlists stop unless repeat is enabled. Switching shuffle changes Up Next without interrupting the current track.
 - Click the heart in the playback footer to save a YouTube preview to the library and mark it as liked.
-- Beat detection and real-time audio spectrum above the controls footer, shared with the detail visuals. Spectrum polling targets 30 updates per second, with eased transitions between footer bar heights. The spectrum is hidden while paused, seeking, in background tabs, or with reduced motion.
+- Beat detection and real-time audio spectrum above the controls footer, shared with the detail visuals. Spectrum polling runs at 20 Hz; the footer draws interpolated bar heights on a Canvas 2D surface targeting 30 FPS. The spectrum is hidden while paused, seeking, in background tabs, or with reduced motion.
 
 ### Organization
 

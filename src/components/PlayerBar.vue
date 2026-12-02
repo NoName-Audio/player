@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import SeekSpectrum from './SeekSpectrum.vue';
+import FooterSpectrum from './FooterSpectrum.vue';
 import AppIcon from './AppIcon.vue';
 import ArtistLink from './ArtistLink.vue';
 import AppSelect from './AppSelect.vue';
@@ -507,10 +508,8 @@ onUnmounted(() => {
 
     <footer class="player">
     <slot name="video-background" />
-    <div v-if="spectrumActive && !reduceMotion" class="footer-spectrum" aria-hidden="true">
-      <span v-for="(level, index) in spectrumLevels" :key="index"
-        class="footer-spectrum-bar" :style="{ transform: `scaleY(${Math.min(1, level * (isPlaying ? beatScale : 1))})` }" />
-    </div>
+    <FooterSpectrum v-if="spectrumActive && !reduceMotion" class="footer-spectrum"
+      :levels="spectrumLevels" :gain="isPlaying ? beatScale : 1" />
     <div class="player-left" @click="nowPlaying && emit('openDetail')" style="cursor: pointer;">
       <CoverImage class="thumb" :src="coverUrl(nowPlaying?.cover_hash, 'small')" :placeholder="currentTrack.colors" :style="{
         transform: `scale(${beatScale})`,
@@ -720,24 +719,14 @@ onUnmounted(() => {
   position: absolute;
   inset-inline: 16px;
   bottom: 0;
+  width: calc(100% - 32px);
   height: 100%;
-  display: flex;
-  align-items: stretch;
-  gap: 3px;
   pointer-events: none;
   user-select: none;
   z-index: -1;
   transform-origin: center bottom;
-  will-change: transform;
+  color: var(--color-accent);
   opacity: 0.18;
-}
-.footer-spectrum-bar {
-  flex: 1;
-  min-width: 0;
-  border-radius: 3px 3px 0 0;
-  background: linear-gradient(to top, var(--color-accent), color-mix(in srgb, var(--color-accent) 32%, transparent));
-  transform-origin: bottom;
-  transition: transform 67ms ease-out;
 }
 @media (prefers-reduced-motion: reduce) {
   .footer-spectrum { display: none; }
@@ -1335,7 +1324,7 @@ onUnmounted(() => {
     grid-column: 1;
     grid-row: 2 / 3;
   }
-  .footer-spectrum { inset-inline: 10px; }
+  .footer-spectrum { inset-inline: 10px; width: calc(100% - 20px); }
   .player {
     display: flex;
     flex-direction: column;
