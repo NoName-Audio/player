@@ -20,13 +20,15 @@ mod desktop {
         let lift = (4.0 * phase * (1.0 - phase)).clamp(0.0, 1.0);
         let squash = (1.0 - (phase - 0.88).abs() * 9.0).max(0.0);
         let size = source.width() as f32;
-        let scale_x = (23.0 + 2.0 * lift + squash) / size;
-        let scale_y = (23.0 + 2.0 * lift - 3.0 * squash) / size;
+        let base = if cfg!(target_os = "macos") { 32.0 } else { 23.0 };
+        let scale_x = (base + 2.0 * lift + squash) / size;
+        let scale_y = (base + 2.0 * lift - 3.0 * squash) / size;
         let (sin, cos) = (direction * lift * 8_f32.to_radians()).sin_cos();
         let zoom = SIZE as f32 / 32.0;
         let pixels = image::RgbaImage::from_fn(SIZE, SIZE, |x, y| {
             let x = x as f32 + 0.5 - SIZE as f32 / 2.0;
-            let y = y as f32 + 0.5 - SIZE as f32 / 2.0 + 5.0 * lift * zoom;
+            let travel = if cfg!(target_os = "macos") { 7.0 } else { 5.0 };
+            let y = y as f32 + 0.5 - SIZE as f32 / 2.0 + travel * lift * zoom;
             let sx = (x * cos + y * sin) / (scale_x * zoom) + size / 2.0;
             let sy = (-x * sin + y * cos) / (scale_y * zoom) + size / 2.0;
             if sx >= 0.0 && sy >= 0.0 && sx < size && sy < size {
@@ -119,9 +121,7 @@ mod desktop {
                 let start = Instant::now();
                 direction ^= 1;
                 for (i, icon) in frames[direction].iter().enumerate() {
-                    if generation.load(Ordering::Relaxed) != current
-                        || next_beat.has_changed().unwrap_or(false)
-                    {
+                    if generation.load(Ordering::Relaxed) != current {
                         break;
                     }
                     set_icon(&handle, Some(icon));
