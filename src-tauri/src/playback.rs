@@ -278,6 +278,7 @@ impl RingBuf {
 
 pub struct PlaybackState {
     inner: Arc<Shared>,
+    decoder: Mutex<Option<thread::JoinHandle<()>>>,
 }
 
 #[cfg(target_os = "android")]
@@ -474,6 +475,7 @@ impl PlaybackState {
 
     pub fn new(app_handle: tauri::AppHandle) -> Self {
         Self {
+            decoder: Mutex::new(None),
             inner: Arc::new(Shared {
                 source_id: AtomicU64::new(
                     std::time::SystemTime::now()
@@ -550,11 +552,8 @@ impl PlaybackState {
 
     fn play_source(&self, mut source: DecodeSource) -> Result<(), String> {
         source.has_video = !source.is_segment && !source.follow_growing && crate::video::has_video(&source.path);
-        // Signal previous threads to stop
-        self.inner.stop.store(true, Ordering::SeqCst);
-        self.inner.ring_cvar.notify_all();
-        // Small delay to let threads notice the stop flag
-        thread::sleep(std::time::Duration::from_millis(50));
+        let mut decoder = self.decoder.lock().unwrap();
+        self.stop_decoder(&mut decoder);
 
         // Reset state
         self.inner.stop.store(false, Ordering::SeqCst);
@@ -587,11 +586,11 @@ impl PlaybackState {
         }
 
         let shared = Arc::clone(&self.inner);
-        thread::spawn(move || {
+        *decoder = Some(thread::spawn(move || {
             if let Err(e) = decode_thread(shared, source) {
                 eprintln!("[playback] decode error: {e}");
             }
-        });
+        }));
 
         Ok(())
     }
@@ -602,6 +601,7 @@ impl PlaybackState {
     }
 
     pub fn resume(&self) {
+        let _decoder = self.decoder.lock().unwrap();
         if self.inner.stop.load(Ordering::SeqCst) {
             return;
         }
@@ -625,16 +625,26 @@ impl PlaybackState {
     }
 
     pub fn stop(&self) {
+        let mut decoder = self.decoder.lock().unwrap();
+        self.stop_decoder(&mut decoder);
+    }
+
+    fn stop_decoder(&self, decoder: &mut Option<thread::JoinHandle<()>>) {
         self.inner.stop.store(true, Ordering::SeqCst);
         self.inner.playing.store(false, Ordering::SeqCst);
-        self.inner.active_stream_id.store(0, Ordering::SeqCst);
         self.inner.ring_cvar.notify_all();
         clear_spectrum(&self.inner);
-        // Drop the active stream to stop audio output immediately
+        if let Some(worker) = decoder.take() {
+            let _ = worker.join();
+        }
+        self.inner.active_stream_id.store(0, Ordering::SeqCst);
+        // Drop the old output before the next decoder can fill the ring.
         *self.inner.active_stream.lock().unwrap() = None;
+        *self.inner.output_stream_format.lock().unwrap() = None;
     }
 
     pub fn seek(&self, position_secs: f64) {
+        let mut decoder = self.decoder.lock().unwrap();
         // We set a desired position; the decode thread picks it up.
         self.inner
             .position_ms
@@ -644,9 +654,7 @@ impl PlaybackState {
         // We'll implement this by stopping and replaying from offset.
         let source = self.inner.current_source.lock().unwrap().clone();
         if let Some(source) = source {
-            self.inner.stop.store(true, Ordering::SeqCst);
-            self.inner.ring_cvar.notify_all();
-            thread::sleep(std::time::Duration::from_millis(50));
+            self.stop_decoder(&mut decoder);
 
             self.inner.stop.store(false, Ordering::SeqCst);
             self.inner.finished.store(false, Ordering::SeqCst);
@@ -659,11 +667,11 @@ impl PlaybackState {
 
             let shared = Arc::clone(&self.inner);
             let seek_to = position_secs;
-            thread::spawn(move || {
+            *decoder = Some(thread::spawn(move || {
                 if let Err(e) = decode_thread_seek(shared, source, seek_to) {
                     eprintln!("[playback] decode-seek error: {e}");
                 }
-            });
+            }));
         }
     }
 
@@ -793,6 +801,9 @@ fn finish_playback(shared: &Shared) {
             break;
         }
         thread::sleep(std::time::Duration::from_millis(10));
+    }
+    if shared.stop.load(Ordering::SeqCst) {
+        return;
     }
     shared.playing.store(false, Ordering::SeqCst);
     shared.finished.store(true, Ordering::SeqCst);
@@ -985,6 +996,10 @@ fn decode_thread_seek(
                 track_id: Some(track_id),
             },
         );
+    }
+
+    if shared.stop.load(Ordering::SeqCst) {
+        return Ok(());
     }
 
     // Start cpal output stream (stores it in shared.active_stream)
