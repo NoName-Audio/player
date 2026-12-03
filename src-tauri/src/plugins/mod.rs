@@ -56,15 +56,89 @@ async fn read_secret(state: &PluginState, id: &str, name: &str) -> Result<Option
     Ok(secret)
 }
 
-pub fn initialize(app: &tauri::AppHandle) -> Result<(), String> {
+pub(crate) struct PluginStartup(tokio::sync::watch::Receiver<StartupStatus>);
+
+#[derive(Clone, serde::Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(crate) enum StartupStatus {
+    Loading { plugin: Option<String> },
+    Done,
+    Failed { error: String },
+}
+
+pub(crate) fn start_initialization(app: &tauri::AppHandle) {
+    let (ready, receiver) = tokio::sync::watch::channel(StartupStatus::Loading { plugin: None });
+    app.manage(PluginStartup(receiver));
+    app.manage(native::NativeRuntime::default());
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let started = std::time::Instant::now();
+        let progress = ready.clone();
+        let result = tauri::async_runtime::spawn_blocking(move || initialize(&app, |name| {
+            progress.send_replace(StartupStatus::Loading { plugin: name.map(str::to_owned) });
+        }))
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|result| result);
+        tracing::info!(elapsed_ms = started.elapsed().as_millis() as u64, success = result.is_ok(), "plugin initialization finished");
+        ready.send_replace(match result {
+            Ok(()) => StartupStatus::Done,
+            Err(error) => StartupStatus::Failed { error },
+        });
+    });
+}
+
+pub(crate) fn after_startup(
+    invoke: tauri::ipc::Invoke<tauri::Wry>,
+    dispatch: impl FnOnce(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + 'static,
+) -> bool {
+    let mut ready = invoke.message.webview_ref().state::<PluginStartup>().0.clone();
+    if matches!(&*ready.borrow(), StartupStatus::Done) {
+        return dispatch(invoke);
+    }
+    tauri::async_runtime::spawn(async move {
+        let result = ready.wait_for(|status| !matches!(status, StartupStatus::Loading { .. })).await
+            .map_err(|_| "Plugin initialization stopped".to_string())
+            .and_then(|status| match &*status {
+                StartupStatus::Done => Ok(()),
+                StartupStatus::Failed { error } => Err(error.clone()),
+                StartupStatus::Loading { .. } => unreachable!(),
+            });
+        match result {
+            Ok(()) => {
+                // Synchronous Tauri commands normally dispatch on the UI thread.
+                let app = invoke.message.webview_ref().app_handle().clone();
+                let _ = app.run_on_main_thread(move || { dispatch(invoke); });
+            }
+            Err(error) => invoke.resolver.reject(error),
+        }
+    });
+    true
+}
+
+#[tauri::command]
+pub(crate) async fn watch_plugin_startup(
+    state: tauri::State<'_, PluginStartup>,
+    updates: tauri::ipc::Channel<StartupStatus>,
+) -> Result<(), String> {
+    let mut status = state.0.clone();
+    loop {
+        let current = status.borrow_and_update().clone();
+        let finished = !matches!(current, StartupStatus::Loading { .. });
+        updates.send(current).map_err(|error| error.to_string())?;
+        if finished { return Ok(()); }
+        status.changed().await.map_err(|error| error.to_string())?;
+    }
+}
+
+fn initialize(app: &tauri::AppHandle, on_package: impl FnMut(Option<&str>)) -> Result<(), String> {
     let root = app
         .path()
         .app_data_dir()
         .map_err(|e| e.to_string())?
         .join("plugin-system");
     import_media::clean_legacy_download_staging(&root.join("staging/player.youtube"));
-    let state = PluginState::new(root)?;
-    app.manage(native::NativeRuntime::default());
+    let state = PluginState::load(root, on_package)?;
     app.manage(state);
     Ok(())
 }

@@ -239,7 +239,6 @@ pub fn run() {
             app.manage(library);
             app.manage(audio::AudioState::new());
             app.manage(playback_state);
-            plugins::initialize(app.handle()).map_err(std::io::Error::other)?;
             app.manage(discovery::DiscoveryState::new());
             app.manage(sync::SyncState::new(sync_enabled));
             if !demo_mode {
@@ -254,11 +253,14 @@ pub fn run() {
                     &app.handle().clone(),
                 );
             }
+            plugins::start_initialization(app.handle());
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![
+        .invoke_handler(|invoke: tauri::ipc::Invoke<tauri::Wry>| {
+            let dispatch: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
             greet,
             playback_icon::set_desktop_icon_motion,
+            plugins::watch_plugin_startup,
             cache_usage::get_cache_usage,
             cache_usage::clear_cache,
             android_share_ready,
@@ -365,7 +367,16 @@ pub fn run() {
             sync::remote_playback_stop,
             sync::remote_playback_seek,
             sync::remote_playback_volume,
-        ])
+            ];
+            let command = invoke.message.command();
+            if command.starts_with("plugins_") || command.starts_with("plugin_")
+                || matches!(command, "get_cache_usage" | "clear_cache")
+            {
+                plugins::after_startup(invoke, dispatch)
+            } else {
+                dispatch(invoke)
+            }
+        })
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {

@@ -588,6 +588,10 @@ If you want the full descriptive architecture document, read [DESIGN.md](./DESIG
 See [the plugin guide](https://github.com/NoName-Audio/player-plugins/blob/main/docs/README.md) for package installation, the SDK,
 UI contributions, native capabilities and development workflows.
 
+Installed plugin packages are loaded and validated in the background at startup.
+Plugin commands wait for initialization, but the main player window does not.
+The in-app Activity panel shows which installed plugin is being loaded and validated, and whether startup completed or failed.
+
 To enable the playback footer heart for a plugin preview, declare a `preview-like`
 contribution. Player dispatches its ID as an `action` with `payload.resourceId`
 and `payload.sourceToken` scoped to that plugin. The handler imports the preview

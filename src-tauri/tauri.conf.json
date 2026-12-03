@@ -13,6 +13,7 @@
     "windows": [
       {
         "title": "player",
+        "backgroundColor": "#141414",
         "width": 800,
         "height": 600
       }

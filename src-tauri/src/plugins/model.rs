@@ -378,11 +378,16 @@ pub fn platform() -> &'static str {
 }
 impl Package {
     pub fn parse(content: &str) -> Result<Self, String> {
+        Self::parse_with_manifest(content, |_| {})
+    }
+
+    pub(super) fn parse_with_manifest(content: &str, on_manifest: impl FnOnce(&Manifest)) -> Result<Self, String> {
         if content.len() > MAX_PACKAGE_BYTES {
             return Err("Plugin package exceeds 768 MiB".into());
         }
         let package: Self =
             serde_json::from_str(content).map_err(|e| format!("Invalid plugin package: {e}"))?;
+        on_manifest(&package.manifest);
         package.validate()?;
         Ok(package)
     }

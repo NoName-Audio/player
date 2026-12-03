@@ -3,7 +3,7 @@ import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
 import ArtistLink from "./components/ArtistLink.vue";
 import { PLAYBACK_SESSION_KEY, readPlaybackContext, matchesPlaybackContext, type SavedPlaybackContext } from './utils/playbackSession';
 import { usePlaybackProgress } from './composables/usePlaybackProgress';
-import { invoke } from "@tauri-apps/api/core";
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -4207,7 +4207,20 @@ const pageTitle = computed(() => {
 });
 const pageSubtitle = computed(() => undefined);
 
+const pluginStartup = ref<'loading' | 'done' | 'failed' | null>(isTauri() ? 'loading' : null);
+const startupPlugin = ref<string | null>(null);
+
 onMounted(() => {
+  if (pluginStartup.value === 'loading') {
+    const updates = new Channel<{ status: 'loading'; plugin: string | null } | { status: 'done' | 'failed' }>();
+    updates.onmessage = update => {
+      startupPlugin.value = update.status === 'loading' ? update.plugin : null;
+      pluginStartup.value = update.status;
+    };
+    void invoke('watch_plugin_startup', { updates }).catch(() => {
+      pluginStartup.value = 'failed';
+    });
+  }
   void loadAbout();
   document.addEventListener('click', onDocClick);
   document.addEventListener('keydown', onKeyDown);
@@ -5568,13 +5581,13 @@ onUnmounted(() => {
     </Transition>
 
     <!-- Index progress pill (clickable to open log) -->
-    <div class="activity-dock" :class="{ 'activity-active': indexRunning || analysisRunning || libraryPageLoading }">
+    <div class="activity-dock" :class="{ 'activity-active': indexRunning || analysisRunning || libraryPageLoading || pluginStartup === 'loading' }">
       <div id="mobile-plugin-status" class="mobile-plugin-status" />
       <button
         type="button"
         class="identify-mini activity-mini"
         :class="{ 'index-done': indexDone }"
-        :aria-label="libraryPageLoading ? 'Loading library' : 'Open activity log'"
+        :aria-label="libraryPageLoading ? 'Loading library' : pluginStartup === 'loading' ? 'Open activity log — loading plugins' : 'Open activity log'"
         @click="indexLogOpen = true"
       >
         <template v-if="libraryPageLoading">
@@ -5590,10 +5603,14 @@ onUnmounted(() => {
           <div class="identify-mini-spinner" />
           <span>{{ analysisCurrent }}/{{ analysisTotal }}</span>
         </template>
+        <template v-else-if="pluginStartup === 'loading'">
+          <div class="identify-mini-spinner" />
+          <span class="activity-plugin-label" :title="startupPlugin ? `Loading ${startupPlugin}` : undefined">{{ startupPlugin ? `Loading ${startupPlugin}` : 'Loading plugins' }}</span>
+        </template>
         <template v-else>
           <AppIcon name="activity" :size="15" />
         </template>
-        <span v-if="!indexRunning && !analysisRunning" class="activity-mini-label">Activity</span>
+        <span v-if="!indexRunning && !analysisRunning && (pluginStartup !== 'loading' || libraryPageLoading)" class="activity-mini-label">Activity</span>
       </button>
     </div>
 
@@ -5642,7 +5659,7 @@ onUnmounted(() => {
       <div v-if="indexLogOpen" class="modal-overlay" @click.self="indexLogOpen = false; indexRunning = false">
         <div class="modal identify-modal">
           <div class="modal-header">
-            <h3>Activity <span class="powered-by">library &amp; sync history</span></h3>
+            <h3>Activity <span class="powered-by">library, sync &amp; plugins</span></h3>
             <button class="icon-btn" title="Close" @click="indexLogOpen = false; indexRunning = false">
               <AppIcon name="close" :size="18" />
             </button>
@@ -5655,7 +5672,16 @@ onUnmounted(() => {
             </div>
 
             <div class="index-results" ref="indexLogRef">
-              <div v-if="!indexLog.length" class="index-empty">No activity yet</div>
+              <div v-if="pluginStartup" class="log-session">
+                <div class="ls-header">
+                  <span class="ls-source">Installed plugins</span>
+                  <span v-if="pluginStartup === 'loading'" class="ls-badge" role="status"><span class="ls-spinner" />Loading and validating…</span>
+                  <span v-else-if="pluginStartup === 'done'" class="ls-badge ls-badge-done" role="status">Ready</span>
+                  <span v-else class="ls-badge" role="status">Could not load plugins</span>
+                </div>
+                <div v-if="pluginStartup === 'loading' && startupPlugin" style="overflow-wrap: anywhere" aria-live="polite">{{ startupPlugin }}</div>
+              </div>
+              <div v-if="!indexLog.length && !pluginStartup" class="index-empty">No activity yet</div>
               <div v-for="session in [...indexLog].reverse()" :key="session.id" class="log-session" :class="`ls-${session.status} ls-${session.kind}`">
                 <!-- Icon + source label -->
                 <div class="ls-header">
@@ -6851,6 +6877,12 @@ section h2 { font-size: var(--fs-h2); font-weight: 800; margin-bottom: var(--spa
 }
 .activity-mini-label {
   color: var(--color-text);
+}
+.activity-plugin-label {
+  max-width: min(45vw, 220px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 /* ── Status pills container ── */

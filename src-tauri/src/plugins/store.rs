@@ -73,6 +73,10 @@ pub(super) fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 }
 impl PluginState {
     pub fn new(root: PathBuf) -> Result<Self, String> {
+        Self::load(root, |_| {})
+    }
+
+    pub(super) fn load(root: PathBuf, mut on_package: impl FnMut(Option<&str>)) -> Result<Self, String> {
         fs::create_dir_all(&root).map_err(|e| e.to_string())?;
         let mut warnings = Vec::new();
         let mut inner = Registry::default();
@@ -108,6 +112,7 @@ impl PluginState {
                         .map_err(|e| e.to_string())?;
                     if let Some(packages) = value["packages"].as_object_mut() {
                         for (id, entry) in packages {
+                            on_package(None);
                             let loaded = (|| -> Result<(Package, String), String> {
                                 let package = if let Some(fingerprint) = entry.as_str() {
                                     if fingerprint.len() != 64 || !fingerprint.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -117,9 +122,10 @@ impl PluginState {
                                     if fs::metadata(&path).map_err(|e| e.to_string())?.len() > MAX_PACKAGE_BYTES as u64 {
                                         return Err("Package is too large".into());
                                     }
-                                    Package::parse(&fs::read_to_string(path).map_err(|e| e.to_string())?)?
+                                    Package::parse_with_manifest(&fs::read_to_string(path).map_err(|e| e.to_string())?, |manifest| on_package(Some(&manifest.name)))?
                                 } else {
                                     let package: Package = serde_json::from_value(entry.take()).map_err(|e| e.to_string())?;
+                                    on_package(Some(&package.manifest.name));
                                     package.validate()?;
                                     package
                                 };
