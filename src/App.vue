@@ -2080,6 +2080,10 @@ watch(reducedMotion, (reduce) => {
   scheduledBeatTimeoutIds.clear();
 });
 
+watch([isPlaying, reducedMotion], ([playing, reduce]) => {
+  void invoke('set_tray_motion', { enabled: playing && !reduce }).catch(console.error);
+}, { immediate: true });
+
 watch(() => nowPlaying.value?.id, () => {
   cancelSeekGesture();
 });

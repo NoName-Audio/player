@@ -76,6 +76,9 @@ tauri-plugin-updater = "2"
 # Symphonia 0.5's Opus granule positions omit pre-skip normalization and single-page end padding.
 symphonia-format-ogg = { path = "vendor/symphonia-format-ogg" }
 
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
 objc2 = "0.6"
