@@ -1,4 +1,4 @@
-mod playback_tray;
+mod playback_icon;
 mod cache_usage;
 pub mod about;
 pub mod audio;
@@ -181,7 +181,7 @@ pub fn run() {
         .setup(move |app| {
             use tauri::Manager;
             #[cfg(any(target_os = "macos", target_os = "windows"))]
-            playback_tray::install(app)?;
+            playback_icon::install(app)?;
             // Bundled legacy icons acquire a background on macOS Tahoe. Use the
             // original transparent artwork for the running app, as in development.
             #[cfg(target_os = "macos")]
@@ -258,7 +258,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             greet,
-            playback_tray::set_tray_motion,
+            playback_icon::set_desktop_icon_motion,
             cache_usage::get_cache_usage,
             cache_usage::clear_cache,
             android_share_ready,

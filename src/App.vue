@@ -2081,7 +2081,7 @@ watch(reducedMotion, (reduce) => {
 });
 
 watch([isPlaying, reducedMotion], ([playing, reduce]) => {
-  void invoke('set_tray_motion', { enabled: playing && !reduce }).catch(console.error);
+  void invoke('set_desktop_icon_motion', { enabled: playing && !reduce }).catch(console.error);
 }, { immediate: true });
 
 watch(() => nowPlaying.value?.id, () => {

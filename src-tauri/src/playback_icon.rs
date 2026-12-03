@@ -7,17 +7,12 @@ mod desktop {
         },
         time::{Duration, Instant, SystemTime, UNIX_EPOCH},
     };
-    use tauri::{
-        image::Image,
-        tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent},
-        Listener, Manager,
-    };
+    use tauri::{image::Image, AppHandle, Listener, Manager};
 
     #[derive(Default)]
     pub(super) struct Motion(pub(super) Arc<AtomicU64>);
 
-    const TEMPLATE: bool = cfg!(target_os = "macos");
-    const SIZE: u32 = 32;
+    const SIZE: u32 = if cfg!(target_os = "macos") { 128 } else { 32 };
     const FRAMES: usize = 12;
     const STEP: Duration = Duration::from_millis(25);
 
@@ -28,11 +23,12 @@ mod desktop {
         let scale_x = (23.0 + 2.0 * lift + squash) / size;
         let scale_y = (23.0 + 2.0 * lift - 3.0 * squash) / size;
         let (sin, cos) = (direction * lift * 8_f32.to_radians()).sin_cos();
+        let zoom = SIZE as f32 / 32.0;
         let pixels = image::RgbaImage::from_fn(SIZE, SIZE, |x, y| {
             let x = x as f32 + 0.5 - SIZE as f32 / 2.0;
-            let y = y as f32 + 0.5 - SIZE as f32 / 2.0 + 5.0 * lift;
-            let sx = (x * cos + y * sin) / scale_x + size / 2.0;
-            let sy = (-x * sin + y * cos) / scale_y + size / 2.0;
+            let y = y as f32 + 0.5 - SIZE as f32 / 2.0 + 5.0 * lift * zoom;
+            let sx = (x * cos + y * sin) / (scale_x * zoom) + size / 2.0;
+            let sy = (-x * sin + y * cos) / (scale_y * zoom) + size / 2.0;
             if sx >= 0.0 && sy >= 0.0 && sx < size && sy < size {
                 *source.get_pixel(sx as u32, sy as u32)
             } else {
@@ -42,46 +38,62 @@ mod desktop {
         Image::new_owned(pixels.into_raw(), SIZE, SIZE)
     }
 
-    fn set_icon(tray: &TrayIcon, image: &Image<'_>) {
-        let icon = Some(Image::new(image.rgba(), image.width(), image.height()));
-        #[cfg(target_os = "macos")]
-        let result = tray.set_icon_with_as_template(icon, TEMPLATE);
-        #[cfg(target_os = "windows")]
-        let result = tray.set_icon(icon);
-        if let Err(error) = result {
-            tracing::debug!(%error, "could not update playback tray icon");
+    #[cfg(target_os = "windows")]
+    fn set_icon(app: &AppHandle, frame: Option<&Image<'static>>) {
+        if let Some(window) = app.get_webview_window("main") {
+            let icon = frame.map(|icon| Image::new(icon.rgba(), icon.width(), icon.height()))
+                .or_else(|| app.default_window_icon().cloned());
+            if let Some(icon) = icon {
+                let _ = window.set_icon(icon);
+            }
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn set_icon(app: &AppHandle, frame: Option<&Arc<Vec<u8>>>) {
+        use objc2::{AllocAnyThread, MainThreadMarker};
+        use objc2_app_kit::{NSApplication, NSImage, NSImageView};
+        use objc2_foundation::{NSData, NSPoint, NSRect};
+
+        let frame = frame.cloned();
+        let _ = app.run_on_main_thread(move || {
+            let mtm = MainThreadMarker::new().expect("main thread");
+            let tile = NSApplication::sharedApplication(mtm).dockTile();
+            if let Some(bytes) = frame {
+                let data = NSData::with_bytes(&bytes);
+                let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else { return };
+                let view = NSImageView::initWithFrame(
+                    mtm.alloc(), NSRect::new(NSPoint::new(0.0, 0.0), tile.size()),
+                );
+                view.setImage(Some(&image));
+                tile.setContentView(Some(&view));
+            } else {
+                tile.setContentView(None);
+            }
+            tile.display();
+        });
+    }
+
+    #[cfg(target_os = "macos")]
+    fn encode(icon: Image<'_>) -> Arc<Vec<u8>> {
+        use image::ImageEncoder;
+        let mut bytes = Vec::new();
+        image::codecs::png::PngEncoder::new(&mut bytes)
+            .write_image(icon.rgba(), SIZE, SIZE, image::ExtendedColorType::Rgba8)
+            .expect("encoding an RGBA frame into memory");
+        Arc::new(bytes)
     }
 
     pub(crate) fn install(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         let source = image::load_from_memory(include_bytes!("../icons/128x128.png"))?
-            .resize_exact(32, 32, image::imageops::FilterType::Lanczos3)
+            .resize_exact(SIZE, SIZE, image::imageops::FilterType::Lanczos3)
             .into_rgba8();
-        let idle = frame(&source, 0.0, 0.0);
         let frames: [[_; FRAMES]; 2] = [1.0, -1.0].map(|direction| {
             std::array::from_fn(|i| frame(&source, (i + 1) as f32 / (FRAMES + 1) as f32, direction))
         });
-        let tray = TrayIconBuilder::with_id("playback")
-            .icon(Image::new(idle.rgba(), SIZE, SIZE))
-            .icon_as_template(TEMPLATE)
-            .tooltip("player")
-            .on_tray_icon_event(|tray, event| {
-                if matches!(
-                    event,
-                    TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    }
-                ) {
-                    if let Some(window) = tray.app_handle().get_webview_window("main") {
-                        let _ = window.show();
-                        let _ = window.unminimize();
-                        let _ = window.set_focus();
-                    }
-                }
-            })
-            .build(app)?;
+        #[cfg(target_os = "macos")]
+        let frames = frames.map(|frames| frames.map(encode));
+        let handle = app.handle().clone();
 
         let motion = Motion::default();
         let generation = motion.0.clone();
@@ -118,10 +130,10 @@ mod desktop {
                     {
                         break;
                     }
-                    set_icon(&tray, icon);
+                    set_icon(&handle, Some(icon));
                     tokio::time::sleep_until((start + STEP * (i as u32 + 1)).into()).await;
                 }
-                set_icon(&tray, &idle);
+                set_icon(&handle, None);
             }
         });
         Ok(())
@@ -132,7 +144,7 @@ mod desktop {
 pub(crate) use desktop::install;
 
 #[tauri::command]
-pub(crate) fn set_tray_motion(app: tauri::AppHandle, enabled: bool) {
+pub(crate) fn set_desktop_icon_motion(app: tauri::AppHandle, enabled: bool) {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     {
         use std::sync::atomic::Ordering;
