@@ -257,6 +257,7 @@ function filterDuplicateTracks(tracks: Track[]) {
 
 /* ── Beat animation ── */
 const beatScale = ref(1);
+const sidebarBeat = ref(0);
 let beatRafId: number | null = null;
 let beatStartTime = 0;
 const scheduledBeatTimeoutIds = new Set<number>();
@@ -280,6 +281,7 @@ function startBeatAnimation(lagMs = 0) {
   }
 
   beatStartTime = performance.now() - Math.max(0, lagMs);
+  sidebarBeat.value++;
   if (beatRafId !== null) return; // already running — just reset start time
   function tick() {
     const elapsed = performance.now() - beatStartTime;
@@ -4494,6 +4496,8 @@ onUnmounted(() => {
     <AppSidebar
       :plugin-pages="pluginMenuPages" @navigate-plugin="activeNav = $event"
       :active-nav="activeNav"
+      :beat="sidebarBeat"
+      :motion-enabled="isPlaying && !reducedMotion"
       :playlist-tab="playlistTab"
       :open="showMobileNav"
       :sync-active="syncActive"
