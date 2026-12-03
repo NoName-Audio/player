@@ -14,16 +14,17 @@ mod desktop {
 
     const SIZE: u32 = if cfg!(target_os = "macos") { 128 } else { 32 };
     const FRAMES: usize = 12;
-    // Keep a full jump shorter than the detector's 280 ms cooldown.
-    const STEP: Duration = Duration::from_millis(20);
+    const JUMP_MS: u64 = 360;
 
     fn frame(source: &image::RgbaImage, phase: f32, direction: f32) -> Image<'static> {
-        let lift = (4.0 * phase * (1.0 - phase)).clamp(0.0, 1.0);
+        let lift = (std::f32::consts::PI * phase).sin().powi(2);
         let squash = (1.0 - (phase - 0.88).abs() * 9.0).max(0.0);
         let size = source.width() as f32;
-        let base = if cfg!(target_os = "macos") { 32.0 } else { 23.0 };
-        let scale_x = 0.5 * (base + 2.0 * lift + squash) / size;
-        let scale_y = 0.5 * (base + 2.0 * lift - 3.0 * squash) / size;
+        // Ease from the resting size to half scale and back, without a size snap.
+        let t = (lift * 3.0).min(1.0);
+        let shrink = 1.0 - 0.5 * t * t * (3.0 - 2.0 * t);
+        let scale_x = shrink * (32.0 + squash) / size;
+        let scale_y = shrink * (32.0 - 3.0 * squash) / size;
         let (sin, cos) = (direction * lift * 8_f32.to_radians()).sin_cos();
         let zoom = SIZE as f32 / 32.0;
         let pixels = image::RgbaImage::from_fn(SIZE, SIZE, |x, y| {
@@ -82,7 +83,7 @@ mod desktop {
     }
 
     pub(crate) fn install(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
-        let source = image::load_from_memory(include_bytes!("../icons/128x128.png"))?
+        let source = image::load_from_memory(include_bytes!("../icons/icon.png"))?
             .resize_exact(SIZE, SIZE, image::imageops::FilterType::Lanczos3)
             .into_rgba8();
         let frames: [[_; FRAMES]; 2] = [1.0, -1.0].map(|direction| {
@@ -107,7 +108,15 @@ mod desktop {
         let generation = app.state::<Motion>().0.clone();
         tauri::async_runtime::spawn(async move {
             let mut direction = 0;
-            while let Some((current, timestamp)) = next_beat.recv().await {
+            let mut pending = None;
+            loop {
+                let (current, timestamp) = match pending.take() {
+                    Some(beat) => beat,
+                    None => match next_beat.recv().await {
+                        Some(beat) => beat,
+                        None => break,
+                    },
+                };
                 if generation.load(Ordering::Relaxed) != current {
                     continue;
                 }
@@ -119,14 +128,35 @@ mod desktop {
                 if generation.load(Ordering::Relaxed) != current {
                     continue;
                 }
+                // Without lookahead, use the detector's minimum beat spacing.
+                pending = next_beat.try_recv().ok();
+                let interval = pending
+                    .filter(|&(epoch, next)| epoch == current && next > timestamp)
+                    .map_or(280, |(_, next)| next - timestamp);
+                let elapsed = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis() as u64;
+                let available = interval.saturating_sub(elapsed.saturating_sub(timestamp));
+                let duration = Duration::from_millis(available.saturating_sub(12).min(JUMP_MS));
+                if duration < Duration::from_millis(65) {
+                    continue;
+                }
+                let step = duration / (FRAMES as u32 + 1);
                 let start = Instant::now();
                 direction ^= 1;
                 for (i, icon) in frames[direction].iter().enumerate() {
                     if generation.load(Ordering::Relaxed) != current {
                         break;
                     }
+                    tokio::time::sleep_until((start + step * (i as u32 + 1)).into()).await;
+                    if generation.load(Ordering::Relaxed) != current {
+                        break;
+                    }
                     set_icon(&handle, Some(icon));
-                    tokio::time::sleep_until((start + STEP * (i as u32 + 1)).into()).await;
+                }
+                if generation.load(Ordering::Relaxed) == current {
+                    tokio::time::sleep_until((start + duration).into()).await;
                 }
                 set_icon(&handle, None);
             }
