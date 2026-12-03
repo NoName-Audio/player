@@ -14,7 +14,8 @@ mod desktop {
 
     const SIZE: u32 = if cfg!(target_os = "macos") { 128 } else { 32 };
     const FRAMES: usize = 12;
-    const STEP: Duration = Duration::from_millis(25);
+    // Keep a full jump shorter than the detector's 280 ms cooldown.
+    const STEP: Duration = Duration::from_millis(20);
 
     fn frame(source: &image::RgbaImage, phase: f32, direction: f32) -> Image<'static> {
         let lift = (4.0 * phase * (1.0 - phase)).clamp(0.0, 1.0);
@@ -94,22 +95,22 @@ mod desktop {
         let motion = Motion::default();
         let generation = motion.0.clone();
         app.manage(motion);
-        let (beats, mut next_beat) = tokio::sync::watch::channel(None);
+        let (beats, mut next_beat) = tokio::sync::mpsc::channel(16);
         app.listen("beat", move |event| {
             let current = generation.load(Ordering::Relaxed);
             if current % 2 == 1 {
                 if let Ok(timestamp) = event.payload().parse::<u64>() {
-                    beats.send_replace(Some((current, timestamp)));
+                    let _ = beats.try_send((current, timestamp));
                 }
             }
         });
         let generation = app.state::<Motion>().0.clone();
         tauri::async_runtime::spawn(async move {
             let mut direction = 0;
-            while next_beat.changed().await.is_ok() {
-                let Some((current, timestamp)) = *next_beat.borrow_and_update() else {
+            while let Some((current, timestamp)) = next_beat.recv().await {
+                if generation.load(Ordering::Relaxed) != current {
                     continue;
-                };
+                }
                 let now = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default()
