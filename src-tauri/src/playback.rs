@@ -1078,7 +1078,6 @@ fn decode_thread_seek(
                 write_to_ring(
                     &shared,
                     &decoded,
-                    sample_rate,
                     output_sample_rate,
                     channels,
                     &mut beat_state,
@@ -1101,11 +1100,12 @@ fn decode_thread_seek(
 fn write_to_ring(
     shared: &Shared,
     buf: &AudioBufferRef,
-    source_sample_rate: u32,
     output_sample_rate: u32,
     channels: usize,
     beat: &mut BeatState,
 ) {
+    // The decoded PCM clock can differ from the container clock (e.g. HE-AAC core output).
+    let source_sample_rate = buf.spec().rate;
     let Some((samples, frames)) = decoded_to_interleaved_f32(buf, channels) else {
         return;
     };
@@ -1117,7 +1117,7 @@ fn write_to_ring(
             .copied()
             .sum::<f32>()
             / channels as f32;
-        check_beat(shared, beat, mono, source_sample_rate, channels);
+        check_beat(shared, beat, mono, output_sample_rate, channels);
     }
 
     if source_sample_rate == output_sample_rate || frames <= 1 {
