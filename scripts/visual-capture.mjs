@@ -273,7 +273,7 @@ const pages = [
   ['playlists.png', 'Playlists', [], [['h1', 'Playlists'], ['.track-title', 'Night Drive']]],
   ['playlist.png', null, [['.track-title', 'Night Drive']], [['h1', 'Night Drive'], ['.track-title', 'Midnight Radio']]],
   ['flexible-playlists.png', 'Flexible Playlists', [], [['h1', 'Flexible Playlists'], ['.track-title', 'Atlas Set']]],
-  ['settings.png', 'Settings', [['.settings-nav .nav-label', 'Playback']], [['.settings-panel[aria-label="Playback"]']]],
+  ['settings.png', 'Settings', [['.settings-nav .nav-label', 'Playback']], [['.settings-panel[aria-label="Playback"] button[aria-busy="false"]', 'Refresh']]],
   ['cache-manager.png', null, [['.settings-nav .nav-label', 'Cache Manager']], [['.cache-manager .cache-composition']]],
 ];
 
