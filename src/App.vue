@@ -2080,8 +2080,8 @@ watch(reducedMotion, (reduce) => {
   scheduledBeatTimeoutIds.clear();
 });
 
-watch([isPlaying, reducedMotion], ([playing, reduce]) => {
-  void invoke('set_desktop_icon_motion', { enabled: playing && !reduce }).catch(console.error);
+watch(() => isPlaying.value && appearance.desktopIconAnimation && !reducedMotion.value, enabled => {
+  void invoke('set_desktop_icon_motion', { enabled }).catch(console.error);
 }, { immediate: true });
 
 watch(() => nowPlaying.value?.id, () => {

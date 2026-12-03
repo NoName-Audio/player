@@ -22,8 +22,8 @@ mod desktop {
         let squash = (1.0 - (phase - 0.88).abs() * 9.0).max(0.0);
         let size = source.width() as f32;
         let base = if cfg!(target_os = "macos") { 32.0 } else { 23.0 };
-        let scale_x = (base + 2.0 * lift + squash) / size;
-        let scale_y = (base + 2.0 * lift - 3.0 * squash) / size;
+        let scale_x = 0.5 * (base + 2.0 * lift + squash) / size;
+        let scale_y = 0.5 * (base + 2.0 * lift - 3.0 * squash) / size;
         let (sin, cos) = (direction * lift * 8_f32.to_radians()).sin_cos();
         let zoom = SIZE as f32 / 32.0;
         let pixels = image::RgbaImage::from_fn(SIZE, SIZE, |x, y| {
