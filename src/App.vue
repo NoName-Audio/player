@@ -257,7 +257,6 @@ function filterDuplicateTracks(tracks: Track[]) {
 
 /* ── Beat animation ── */
 const beatScale = ref(1);
-const sidebarBeat = ref(0);
 let beatRafId: number | null = null;
 let beatStartTime = 0;
 const scheduledBeatTimeoutIds = new Set<number>();
@@ -281,7 +280,6 @@ function startBeatAnimation(lagMs = 0) {
   }
 
   beatStartTime = performance.now() - Math.max(0, lagMs);
-  sidebarBeat.value++;
   if (beatRafId !== null) return; // already running — just reset start time
   function tick() {
     const elapsed = performance.now() - beatStartTime;
@@ -640,8 +638,10 @@ let suppressTrackRowClickUntil = 0;
 async function loadPlaylists() {
   try {
     playlists.value = await invoke<Playlist[]>('get_playlists');
+    return true;
   } catch (e) {
     console.error('Failed to load playlists:', e);
+    return false;
   }
 }
 
@@ -1176,7 +1176,11 @@ async function loadSmartPlaylists() {
       pinned_at: r.pinned_at ?? null,
     }));
     await loadSmartPlaylistPreviews();
-  } catch { smartPlaylists.value = []; }
+    return true;
+  } catch (error) {
+    console.error('Failed to load flexible playlists:', error);
+    return false;
+  }
 }
 async function createSmartPlaylist() {
   const name = newSPName.value.trim();
@@ -3456,9 +3460,17 @@ async function loadAppData(reason: 'mount' | 'resume' | 'sync' = 'mount') {
   await Promise.allSettled([
     shouldLoadLibrary ? loadLibrary() : Promise.resolve(),
     loadRecent(),
-    loadPlaylists(),
-    loadSmartPlaylists(),
+    reason === 'mount' && isTauri() ? loadStartupPlaylists() : Promise.all([loadPlaylists(), loadSmartPlaylists()]),
   ]);
+}
+
+async function loadStartupPlaylists() {
+  playlistStartup.value = 'loading';
+  const results = await Promise.allSettled([
+    loadPlaylists().finally(() => { pendingPlaylistLists.value = false; }),
+    loadSmartPlaylists().finally(() => { pendingFlexiblePlaylists.value = false; }),
+  ]);
+  playlistStartup.value = results.every(result => result.status === 'fulfilled' && result.value) ? 'done' : 'failed';
 }
 
 async function loadRecent() {
@@ -4209,6 +4221,12 @@ const pageSubtitle = computed(() => undefined);
 
 const pluginStartup = ref<'loading' | 'done' | 'failed' | null>(isTauri() ? 'loading' : null);
 const startupPlugin = ref<string | null>(null);
+const playlistStartup = ref<'loading' | 'done' | 'failed' | null>(null);
+const pendingPlaylistLists = ref(true);
+const pendingFlexiblePlaylists = ref(true);
+const playlistLoadingLabel = computed(() => pendingPlaylistLists.value && pendingFlexiblePlaylists.value
+  ? 'Loading playlists'
+  : pendingFlexiblePlaylists.value ? 'Loading flexible playlists' : 'Loading regular playlists');
 
 onMounted(() => {
   if (pluginStartup.value === 'loading') {
@@ -4513,8 +4531,6 @@ onUnmounted(() => {
     <AppSidebar
       :plugin-pages="pluginMenuPages" @navigate-plugin="activeNav = $event"
       :active-nav="activeNav"
-      :beat="sidebarBeat"
-      :motion-enabled="isPlaying && !reducedMotion"
       :playlist-tab="playlistTab"
       :open="showMobileNav"
       :sync-active="syncActive"
@@ -5581,13 +5597,13 @@ onUnmounted(() => {
     </Transition>
 
     <!-- Index progress pill (clickable to open log) -->
-    <div class="activity-dock" :class="{ 'activity-active': indexRunning || analysisRunning || libraryPageLoading || pluginStartup === 'loading' }">
+    <div class="activity-dock" :class="{ 'activity-active': indexRunning || analysisRunning || libraryPageLoading || pluginStartup === 'loading' || playlistStartup === 'loading' }">
       <div id="mobile-plugin-status" class="mobile-plugin-status" />
       <button
         type="button"
         class="identify-mini activity-mini"
         :class="{ 'index-done': indexDone }"
-        :aria-label="libraryPageLoading ? 'Loading library' : pluginStartup === 'loading' ? 'Open activity log — loading plugins' : 'Open activity log'"
+        aria-label="Open activity log"
         @click="indexLogOpen = true"
       >
         <template v-if="libraryPageLoading">
@@ -5603,14 +5619,15 @@ onUnmounted(() => {
           <div class="identify-mini-spinner" />
           <span>{{ analysisCurrent }}/{{ analysisTotal }}</span>
         </template>
-        <template v-else-if="pluginStartup === 'loading'">
+        <template v-else-if="pluginStartup === 'loading' || playlistStartup === 'loading'">
           <div class="identify-mini-spinner" />
-          <span class="activity-plugin-label" :title="startupPlugin ? `Loading ${startupPlugin}` : undefined">{{ startupPlugin ? `Loading ${startupPlugin}` : 'Loading plugins' }}</span>
+          <span v-if="pluginStartup === 'loading'" class="activity-plugin-label" :title="startupPlugin ? `Loading ${startupPlugin}` : undefined">{{ startupPlugin ? `Loading ${startupPlugin}` : 'Loading plugins' }}</span>
+          <span v-if="playlistStartup === 'loading'">{{ playlistLoadingLabel }}</span>
         </template>
         <template v-else>
           <AppIcon name="activity" :size="15" />
         </template>
-        <span v-if="!indexRunning && !analysisRunning && (pluginStartup !== 'loading' || libraryPageLoading)" class="activity-mini-label">Activity</span>
+        <span v-if="!indexRunning && !analysisRunning && ((pluginStartup !== 'loading' && playlistStartup !== 'loading') || libraryPageLoading)" class="activity-mini-label">Activity</span>
       </button>
     </div>
 
@@ -5681,7 +5698,15 @@ onUnmounted(() => {
                 </div>
                 <div v-if="pluginStartup === 'loading' && startupPlugin" style="overflow-wrap: anywhere" aria-live="polite">{{ startupPlugin }}</div>
               </div>
-              <div v-if="!indexLog.length && !pluginStartup" class="index-empty">No activity yet</div>
+              <div v-if="playlistStartup" class="log-session">
+                <div class="ls-header">
+                  <span class="ls-source">Playlists</span>
+                  <span v-if="playlistStartup === 'loading'" class="ls-badge" role="status"><span class="ls-spinner" />{{ playlistLoadingLabel }}…</span>
+                  <span v-else-if="playlistStartup === 'done'" class="ls-badge ls-badge-done" role="status">Ready</span>
+                  <span v-else class="ls-badge" role="status">Could not load all playlists</span>
+                </div>
+              </div>
+              <div v-if="!indexLog.length && !pluginStartup && !playlistStartup" class="index-empty">No activity yet</div>
               <div v-for="session in [...indexLog].reverse()" :key="session.id" class="log-session" :class="`ls-${session.status} ls-${session.kind}`">
                 <!-- Icon + source label -->
                 <div class="ls-header">

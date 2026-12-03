@@ -3415,35 +3415,40 @@ pub fn get_tracks_page(
 }
 
 #[tauri::command]
-pub fn get_smart_playlist_cover(
+pub async fn get_smart_playlist_cover(
     rules_json: String,
     match_mode: String,
     include_duplicates: bool,
     state: tauri::State<'_, LibraryState>,
 ) -> Result<Option<String>, String> {
+    let conn = state.conn.clone();
+    tauri::async_runtime::spawn_blocking(move || {
     let rules: Vec<SmartPlaylistEntry> = serde_json::from_str(&rules_json).map_err(|e| e.to_string())?;
     let (where_clause, values, order_by) =
         compile_smart_playlist_sql(&rules, &match_mode, include_duplicates);
-    let conn = state.conn.lock().unwrap();
+    let conn = conn.lock().unwrap();
     let mut stmt = conn.prepare(&format!(
         "SELECT cover_hash FROM library_tracks WHERE ({where_clause})
          AND cover_hash IS NOT NULL AND cover_hash <> '' ORDER BY {order_by} LIMIT 1"
     )).map_err(|e| e.to_string())?;
     let mut rows = stmt.query(params_from_iter(values.iter())).map_err(|e| e.to_string())?;
     rows.next().and_then(|row| row.map(|row| row.get(0)).transpose()).map_err(|e| e.to_string())
+    }).await.map_err(|error| error.to_string())?
 }
 
 /// Resolves flexible-playlist rules in SQLite and returns only one UI page.
 #[tauri::command]
-pub fn get_smart_playlist_tracks_page(
+pub async fn get_smart_playlist_tracks_page(
     rules_json: String,
     match_mode: String,
     limit: Option<usize>,
     offset: Option<usize>,
     include_duplicates: Option<bool>,
-    state: tauri::State<'_, LibraryState>,
+    app: tauri::AppHandle,
 ) -> Result<TrackPage, String> {
-    state
+    use tauri::Manager;
+    tauri::async_runtime::spawn_blocking(move || {
+        app.state::<LibraryState>()
         .smart_playlist_tracks_page(
             &rules_json,
             &match_mode,
@@ -3452,6 +3457,7 @@ pub fn get_smart_playlist_tracks_page(
             include_duplicates.unwrap_or(false),
         )
         .map_err(|error| error.to_string())
+    }).await.map_err(|error| error.to_string())?
 }
 
 /// Supplies the bounded value pickers used by flexible-playlist rules without
@@ -4201,8 +4207,11 @@ pub struct Playlist {
 }
 
 #[tauri::command]
-pub fn get_playlists(state: tauri::State<'_, LibraryState>) -> Result<Vec<Playlist>, String> {
-    let conn = state.conn.lock().unwrap();
+pub async fn get_playlists(state: tauri::State<'_, LibraryState>) -> Result<Vec<Playlist>, String> {
+    let conn = state.conn.clone();
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+    let conn = conn.lock().unwrap();
     let mut stmt = conn
         .prepare(
             "SELECT p.id, p.name, p.created_at, COUNT(pt.id) as track_count, p.pinned, p.pinned_at
@@ -4227,12 +4236,13 @@ pub fn get_playlists(state: tauri::State<'_, LibraryState>) -> Result<Vec<Playli
     if let Ok(ref playlists) = playlists {
         tracing::info!(
             target: "player_lib::library",
-            data_dir = %state.data_dir.display(),
+            data_dir = %data_dir.display(),
             count = playlists.len(),
             "get_playlists"
         );
     }
     playlists
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
@@ -4391,10 +4401,13 @@ pub struct SmartPlaylistRow {
 }
 
 #[tauri::command]
-pub fn get_smart_playlists(
+pub async fn get_smart_playlists(
     state: tauri::State<'_, LibraryState>,
 ) -> Result<Vec<SmartPlaylistRow>, String> {
-    let conn = state.conn.lock().unwrap();
+    let conn = state.conn.clone();
+    let data_dir = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+    let conn = conn.lock().unwrap();
     let mut stmt = conn.prepare(
         "SELECT id, name, match_mode, rules_json, pinned, pinned_at, updated_at FROM smart_playlists ORDER BY name",
     ).map_err(|e| e.to_string())?;
@@ -4415,12 +4428,13 @@ pub fn get_smart_playlists(
     if let Ok(ref playlists) = playlists {
         tracing::info!(
             target: "player_lib::library",
-            data_dir = %state.data_dir.display(),
+            data_dir = %data_dir.display(),
             count = playlists.len(),
             "get_smart_playlists"
         );
     }
     playlists
+    }).await.map_err(|error| error.to_string())?
 }
 
 #[tauri::command]

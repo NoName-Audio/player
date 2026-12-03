@@ -1,10 +1,7 @@
 <script setup lang="ts">
 import AppIcon from './AppIcon.vue';
-import { onUnmounted, ref, watch } from 'vue';
 import type { UiContribution } from '../plugins/types';
-const props = defineProps<{
-  beat: number;
-  motionEnabled: boolean;
+defineProps<{
   pluginPages: UiContribution[];
   activeNav: string;
   playlistTab: "regular" | "smart";
@@ -13,45 +10,6 @@ const props = defineProps<{
   peersCount: number;
   updateAvailable: boolean;
 }>();
-
-const sidebar = ref<HTMLElement>();
-let animation: Animation | undefined;
-let lastBeat = 0;
-let direction = 1;
-onUnmounted(() => animation?.cancel());
-
-watch(() => props.motionEnabled, enabled => {
-  if (enabled) return;
-  animation?.cancel();
-  lastBeat = 0;
-});
-
-watch(() => props.beat, () => {
-  if (!props.motionEnabled || document.hidden) return;
-  const now = performance.now();
-  const interval = now - lastBeat;
-  const duration = lastBeat && interval >= 240 && interval <= 1000 ? interval : 500;
-  lastBeat = now;
-  const item = sidebar.value?.querySelector('.nav-item:hover')
-    ?? sidebar.value?.querySelector('.nav-item:focus-visible');
-  const icon = item?.querySelector(':scope > .app-icon');
-  if (!icon) return;
-  animation?.cancel();
-  direction *= -1;
-  animation = icon.animate([
-    { transform: `rotate(${-direction * 8}deg) scale(1.2, 1.08)`, easing: 'ease-out' },
-    { transform: 'translateY(-10px) scale(1.2)', easing: 'ease-in' },
-    { transform: `rotate(${direction * 8}deg) scale(1.2, 1.08)` },
-  ], duration);
-});
-
-function stopIconJump(event: FocusEvent | PointerEvent) {
-  const icon = (animation?.effect as KeyframeEffect | null)?.target;
-  const item = icon?.closest('.nav-item');
-  if (item?.contains(event.target as Node) && !item.contains(event.relatedTarget as Node | null)) {
-    animation?.cancel();
-  }
-}
 
 const emit = defineEmits<{
   navigatePlugin: [route: string];
@@ -67,7 +25,7 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <aside :ref="el => { sidebar = el as HTMLElement | undefined }" class="sidebar" :class="{ 'sidebar-open': open }" @pointerout="stopIconJump" @focusout="stopIconJump">
+  <aside class="sidebar" :class="{ 'sidebar-open': open }">
     <div class="sidebar-mobile-header">
       <button class="icon-btn sidebar-close-btn" @click="emit('close')" aria-label="Close menu">
         <AppIcon name="close" :size="22" />
@@ -144,7 +102,6 @@ const emit = defineEmits<{
   font-size: var(--fs-nav);
   font-weight: 600;
   cursor: pointer;
-  transition: color .12s;
   user-select: none;
   position: relative;
 }
