@@ -43,6 +43,7 @@ jobs:
       - name: Upload visual failure artifacts
         if: ${{ failure() && steps.compare.outcome == 'failure' }}
         uses: actions/upload-artifact@v4
+        id: artifacts
         with:
           name: visual-test-failure
           path: |
@@ -52,3 +53,26 @@ jobs:
             visual-results/compare.log
           if-no-files-found: error
           retention-days: 14
+      - name: Summarize visual differences
+        if: ${{ failure() && steps.compare.outcome == 'failure' }}
+        shell: bash
+        env:
+          ARTIFACT_URL: ${{ steps.artifacts.outputs.artifact-url }}
+        run: |
+          echo '## Visual regression results' >> "$GITHUB_STEP_SUMMARY"
+          if [[ -n "$ARTIFACT_URL" ]]; then
+            printf '[Download screenshots, diffs and logs](%s)\n\n' "$ARTIFACT_URL" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          awk '/^[a-z0-9-]+\.png: [1-9][0-9]*\// {print "- " $1 " " $2 " pixels changed"}' visual-results/compare.log >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish failed screenshot previews
+        if: ${{ failure() && steps.compare.outcome == 'failure' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+        shell: bash
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_IGNORE_CONFIGURED_ENDPOINT_URLS: 'true'
+          R2_BUCKET: ${{ vars.R2_BUCKET }}
+          R2_ENDPOINT: ${{ vars.R2_ENDPOINT }}
+          R2_PUBLIC_BASE_URL: ${{ vars.R2_PUBLIC_BASE_URL }}
+        run: bash scripts/publish-visual-previews.sh
