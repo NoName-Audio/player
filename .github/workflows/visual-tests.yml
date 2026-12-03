@@ -39,14 +39,14 @@ jobs:
         shell: bash
         run: |
           mkdir -p visual-results
-          node scripts/visual-test.mjs 2>&1 | tee visual-results/compare.log
+          node scripts/visual-test.mjs --baseline tests/visual-baseline-ci 2>&1 | tee visual-results/compare.log
       - name: Upload visual failure artifacts
         if: ${{ failure() && steps.compare.outcome == 'failure' }}
         uses: actions/upload-artifact@v4
         with:
           name: visual-test-failure
           path: |
-            tests/visual-baseline/*.png
+            tests/visual-baseline-ci/*.png
             visual-results/current/*.png
             visual-results/diff/*.png
             visual-results/compare.log
