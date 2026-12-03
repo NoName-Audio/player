@@ -48,10 +48,95 @@ mod desktop {
     #[cfg(target_os = "windows")]
     fn set_icon(app: &AppHandle, frame: Option<&Image<'static>>) {
         if let Some(window) = app.get_webview_window("main") {
-            let icon = frame.map(|icon| Image::new(icon.rgba(), icon.width(), icon.height()))
-                .or_else(|| app.default_window_icon().cloned());
-            if let Some(icon) = icon {
-                let _ = window.set_icon(icon);
+            let overlay = frame.map(|icon| Image::new(icon.rgba(), icon.width(), icon.height()));
+            if let Err(error) = window.set_overlay_icon(overlay) {
+                tracing::debug!(%error, "could not update taskbar beat overlay");
+            }
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    mod taskbar {
+        use super::{AppHandle, Image, Manager, SIZE};
+        use windows_sys::Win32::{
+            System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD},
+            UI::WindowsAndMessaging::{CreateIcon, DestroyIcon, SendMessageW, ICON_BIG, WM_SETICON},
+        };
+
+        pub(super) struct Icon(usize);
+
+        impl Icon {
+            pub(super) fn new(frame: &Image<'_>) -> Option<Self> {
+                let mut pixels = [0; (SIZE * SIZE * 4) as usize];
+                pixels.copy_from_slice(frame.rgba());
+                let mut mask = [0; (SIZE * SIZE / 8) as usize];
+                for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+                    pixel.swap(0, 2);
+                    if pixel[3] == 0 {
+                        mask[i / 8] |= 0x80 >> (i % 8);
+                    }
+                }
+                // SAFETY: the buffers match the 32×32 monochrome mask and BGRA layout.
+                let handle = unsafe {
+                    CreateIcon(std::ptr::null_mut(), SIZE as i32, SIZE as i32, 1, 32,
+                        mask.as_ptr(), pixels.as_ptr())
+                };
+                (!handle.is_null()).then_some(Self(handle as usize))
+            }
+        }
+
+        impl Drop for Icon {
+            fn drop(&mut self) {
+                // SAFETY: the handle is owned by this frame.
+                unsafe { DestroyIcon(self.0 as _) };
+            }
+        }
+
+        pub(super) struct Button {
+            window: tauri::WebviewWindow,
+            previous: Option<isize>,
+        }
+
+        impl Button {
+            pub(super) fn ungrouped(app: &AppHandle) -> Option<Self> {
+                let window = app.get_webview_window("main")?;
+                let primary = window.primary_monitor().ok()??;
+                let current = window.current_monitor().ok()??;
+                let name = if current.position() == primary.position() {
+                    "TaskbarGlomLevel"
+                } else {
+                    "MMTaskbarGlomLevel"
+                };
+                let key: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced\0"
+                    .encode_utf16().collect();
+                let name: Vec<u16> = name.encode_utf16().chain([0]).collect();
+                let mut mode = 0u32;
+                let mut size = size_of::<u32>() as u32;
+                // SAFETY: strings are NUL-terminated and the output buffer holds one DWORD.
+                let status = unsafe {
+                    RegGetValueW(HKEY_CURRENT_USER, key.as_ptr(), name.as_ptr(), RRF_RT_REG_DWORD,
+                        std::ptr::null_mut(), (&mut mode as *mut u32).cast(), &mut size)
+                };
+                (status == 0 && mode == 2).then_some(Self { window, previous: None })
+            }
+
+            pub(super) fn set(&mut self, frame: &Icon) {
+                if let Ok(hwnd) = self.window.hwnd() {
+                    // SAFETY: prebuilt frames stay alive until after the original icon is restored.
+                    let old = unsafe {
+                        SendMessageW(hwnd.0 as _, WM_SETICON, ICON_BIG as usize, frame.0 as isize)
+                    };
+                    self.previous.get_or_insert(old);
+                }
+            }
+        }
+
+        impl Drop for Button {
+            fn drop(&mut self) {
+                if let (Some(icon), Ok(hwnd)) = (self.previous, self.window.hwnd()) {
+                    // SAFETY: restore the borrowed icon to its original window.
+                    unsafe { SendMessageW(hwnd.0 as _, WM_SETICON, ICON_BIG as usize, icon) };
+                }
             }
         }
     }
@@ -89,11 +174,22 @@ mod desktop {
         let source = image::load_from_memory(include_bytes!("../icons/icon.png"))?
             .resize_exact(SIZE, SIZE, image::imageops::FilterType::Lanczos3)
             .into_rgba8();
+        #[cfg(target_os = "windows")]
+        if let Some(window) = app.get_webview_window("main") {
+            let icon = app.default_window_icon().cloned().unwrap_or_else(|| {
+                Image::new(source.as_raw(), SIZE, SIZE)
+            });
+            window.set_icon(icon)?;
+        }
         let frames: [[_; FRAMES]; 2] = [1.0, -1.0].map(|direction| {
             std::array::from_fn(|i| frame(&source, (i + 1) as f32 / (FRAMES + 1) as f32, direction))
         });
         #[cfg(target_os = "macos")]
         let frames = frames.map(|frames| frames.map(encode));
+        #[cfg(target_os = "windows")]
+        let native_frames = frames.each_ref().map(|frames| {
+            frames.iter().map(taskbar::Icon::new).collect::<Option<Vec<_>>>()
+        });
         let handle = app.handle().clone();
 
         let motion = Motion::default();
@@ -148,6 +244,9 @@ mod desktop {
                 let step = duration / (FRAMES as u32 + 1);
                 let start = Instant::now();
                 direction ^= 1;
+                #[cfg(target_os = "windows")]
+                let mut button = native_frames[direction].as_ref()
+                    .and_then(|_| taskbar::Button::ungrouped(&handle));
                 for (i, icon) in frames[direction].iter().enumerate() {
                     if generation.load(Ordering::Relaxed) != current {
                         break;
@@ -156,10 +255,19 @@ mod desktop {
                     if generation.load(Ordering::Relaxed) != current {
                         break;
                     }
+                    #[cfg(target_os = "windows")]
+                    if let (Some(button), Some(native)) = (&mut button, &native_frames[direction]) {
+                        button.set(&native[i]);
+                        continue;
+                    }
                     set_icon(&handle, Some(icon));
                 }
                 if generation.load(Ordering::Relaxed) == current {
                     tokio::time::sleep_until((start + duration).into()).await;
+                }
+                #[cfg(target_os = "windows")]
+                if button.is_some() {
+                    continue;
                 }
                 set_icon(&handle, None);
             }
