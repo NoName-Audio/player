@@ -52,25 +52,19 @@ mod desktop {
     #[cfg(target_os = "macos")]
     fn set_icon(app: &AppHandle, frame: Option<&Arc<Vec<u8>>>) {
         use objc2::{AllocAnyThread, MainThreadMarker};
-        use objc2_app_kit::{NSApplication, NSImage, NSImageView};
-        use objc2_foundation::{NSData, NSPoint, NSRect};
+        use objc2_app_kit::{NSApplication, NSImage};
+        use objc2_foundation::NSData;
 
         let frame = frame.cloned();
         let _ = app.run_on_main_thread(move || {
             let mtm = MainThreadMarker::new().expect("main thread");
-            let tile = NSApplication::sharedApplication(mtm).dockTile();
-            if let Some(bytes) = frame {
-                let data = NSData::with_bytes(&bytes);
-                let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) else { return };
-                let view = NSImageView::initWithFrame(
-                    mtm.alloc(), NSRect::new(NSPoint::new(0.0, 0.0), tile.size()),
-                );
-                view.setImage(Some(&image));
-                tile.setContentView(Some(&view));
-            } else {
-                tile.setContentView(None);
+            let bytes = frame.as_deref().map(Vec::as_slice)
+                .unwrap_or(include_bytes!("../icons/icon.png"));
+            let data = NSData::with_bytes(bytes);
+            if let Some(image) = NSImage::initWithData(NSImage::alloc(), &data) {
+                // SAFETY: this closure runs on AppKit's main thread.
+                unsafe { NSApplication::sharedApplication(mtm).setApplicationIconImage(Some(&image)) };
             }
-            tile.display();
         });
     }
 
