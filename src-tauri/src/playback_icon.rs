@@ -20,9 +20,9 @@ mod desktop {
         let lift = (std::f32::consts::PI * phase).sin().powi(2);
         let squash = (1.0 - (phase - 0.88).abs() * 9.0).max(0.0);
         let size = source.width() as f32;
-        // Ease from the resting size to half scale and back, without a size snap.
+        // Ease from the resting size to 80% scale and back, without a size snap.
         let t = (lift * 3.0).min(1.0);
-        let shrink = 1.0 - 0.5 * t * t * (3.0 - 2.0 * t);
+        let shrink = 1.0 - 0.2 * t * t * (3.0 - 2.0 * t);
         let scale_x = shrink * (32.0 + squash) / size;
         let scale_y = shrink * (32.0 - 3.0 * squash) / size;
         let (sin, cos) = (direction * lift * 8_f32.to_radians()).sin_cos();
