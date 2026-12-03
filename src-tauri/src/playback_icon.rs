@@ -23,8 +23,11 @@ mod desktop {
         // Ease from the resting size to 80% scale and back, without a size snap.
         let t = (lift * 3.0).min(1.0);
         let shrink = 1.0 - 0.2 * t * t * (3.0 - 2.0 * t);
-        let scale_x = shrink * (32.0 + squash) / size;
-        let scale_y = shrink * (32.0 - 3.0 * squash) / size;
+        // A smooth pulse centered at the apex, separate from the landing squash.
+        let apex = (1.0 - (phase - 0.5).abs() * 4.0).max(0.0);
+        let jelly = apex * apex * (3.0 - 2.0 * apex);
+        let scale_x = shrink * (32.0 + squash) * (1.0 + 0.14 * jelly) / size;
+        let scale_y = shrink * (32.0 - 3.0 * squash) * (1.0 - 0.22 * jelly) / size;
         let (sin, cos) = (direction * lift * 8_f32.to_radians()).sin_cos();
         let zoom = SIZE as f32 / 32.0;
         let pixels = image::RgbaImage::from_fn(SIZE, SIZE, |x, y| {

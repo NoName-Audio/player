@@ -167,7 +167,7 @@ does not open a permission prompt from the background.
 - Click the heart in the playback footer to save a YouTube preview to the library and mark it as liked.
 - Beat detection and real-time audio spectrum above the controls footer, shared with the detail visuals. Spectrum polling runs at 20 Hz; the footer draws interpolated bar heights on a Canvas 2D surface targeting 30 FPS. The spectrum is hidden while paused, seeking, in background tabs, or with reduced motion.
 - Sidebar icons bounce to the beat while hovered or keyboard-focused during playback. Reduced motion disables the animation.
-- The macOS Dock icon and Windows taskbar icon ease down to 80% scale during each jump, then smoothly return to normal size. The jump speeds up to fit the time before the next detected beat. Turn off Desktop icon animation in Settings → Appearance to keep the icon static. Reduce motion also disables it.
+- The macOS Dock icon and Windows taskbar icon ease down to 80% scale during each jump, squash and widen at the apex, then smoothly return to normal size. The jump speeds up to fit the time before the next detected beat. Turn off Desktop icon animation in Settings → Appearance to keep the icon static. Reduce motion also disables it.
 
 ### Organization
 
