@@ -5,6 +5,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      preview_smoke:
+        description: Verify R2 previews with an intentional screenshot change
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -37,8 +42,20 @@ jobs:
       - name: Compare native screenshots
         id: compare
         shell: bash
+        env:
+          PREVIEW_SMOKE: ${{ inputs.preview_smoke }}
         run: |
           mkdir -p visual-results
+          if [[ "$PREVIEW_SMOKE" == 'true' ]]; then
+            mkdir -p visual-results/{current,diff}
+            baseline=tests/visual-baseline-ci/settings.png
+            current=visual-results/current/settings.png
+            magick "$baseline" -fill '#ff49a7' -draw 'rectangle 450,120 530,140' "$current"
+            python3 scripts/visual-diff.py "$baseline" "$current" visual-results/diff/settings.png --threshold 16 |
+              jq -er 'select(.changedPixels > 0) | "settings.png: \(.changedPixels)/\(.totalPixels) changed"' |
+              tee visual-results/compare.log
+            exit 1
+          fi
           node scripts/visual-test.mjs --baseline tests/visual-baseline-ci 2>&1 | tee visual-results/compare.log
       - name: Upload visual failure artifacts
         if: ${{ failure() && steps.compare.outcome == 'failure' }}
