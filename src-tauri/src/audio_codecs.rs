@@ -242,7 +242,7 @@ mod tests {
 
     #[test]
     fn matroska_opus_layout_and_partial_prefix_decode() {
-        struct Sequential(Cursor<Vec<u8>>);
+        struct Sequential(Cursor<&'static [u8]>);
         impl std::io::Read for Sequential {
             fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> { std::io::Read::read(&mut self.0, bytes) }
         }
@@ -253,8 +253,9 @@ mod tests {
             fn is_seekable(&self) -> bool { false }
             fn byte_len(&self) -> Option<u64> { None }
         }
-        let fixture = include_bytes!("../../plugins/youtube/assets/stream-test.webm");
-        let stream = MediaSourceStream::new(Box::new(Sequential(Cursor::new(fixture[..384 * 1024].to_vec()))), Default::default());
+        let fixture = include_bytes!("../tests/fixtures/opus-stream.webm");
+        let prefix = &fixture[..384 * 1024];
+        let stream = MediaSourceStream::new(Box::new(Sequential(Cursor::new(prefix))), Default::default());
         let mut hint = Hint::new();
         hint.with_extension("webm");
         let mut format = symphonia::default::get_probe().format(&hint, stream, &FormatOptions::default(), &MetadataOptions::default()).unwrap().format;

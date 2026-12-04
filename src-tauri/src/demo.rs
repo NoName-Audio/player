@@ -3,7 +3,7 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::f32::consts::PI;
 use std::fs::{self, File};
-use std::io::{BufWriter, Read, Write};
+use std::io::{BufWriter, Write};
 use std::path::Path;
 
 type DemoResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -87,11 +87,11 @@ pub fn seed_demo_database(conn: &Connection, data_dir: &Path) -> DemoResult<()> 
 
     for track in demo_tracks() {
         let abs_path = data_dir.join(track.rel_path);
-        let file_hash = hash_file(&abs_path)?;
+        crate::library::index_file(conn, data_dir, &abs_path)?;
         let cover_hash = crate::covers::store(data_dir, build_cover_svg(track).as_bytes());
         let date_added = now.saturating_sub(track.date_added_days_ago.saturating_mul(86_400));
 
-        let rows = conn.execute(
+        let id: i64 = conn.query_row(
             "UPDATE tracks
                 SET title = ?1,
                     artist = ?2,
@@ -100,10 +100,9 @@ pub fn seed_demo_database(conn: &Connection, data_dir: &Path) -> DemoResult<()> 
                     duration_secs = ?5,
                     cover_data = NULL,
                     cover_mime = 'image/svg+xml',
-                    cover_hash = ?15,
+                    cover_hash = ?6,
                     cover_source_path = NULL,
                     cover_source_mtime = 0,
-                    file_hash = ?6,
                     rarity = ?7,
                     manually_edited = 1,
                     is_liked = ?8,
@@ -113,14 +112,15 @@ pub fn seed_demo_database(conn: &Connection, data_dir: &Path) -> DemoResult<()> 
                     date_added = ?12,
                     tags = ?13,
                     is_duplicate = 0
-              WHERE path = ?14",
+              WHERE path = ?14
+              RETURNING id",
             params![
                 track.title,
                 track.artist,
                 track.album,
                 track.track_number,
                 track.duration_secs as f64,
-                file_hash,
+                cover_hash,
                 track.rarity,
                 if track.liked { 1 } else { 0 },
                 track.play_count,
@@ -129,17 +129,7 @@ pub fn seed_demo_database(conn: &Connection, data_dir: &Path) -> DemoResult<()> 
                 date_added,
                 track.tags,
                 track.rel_path,
-                cover_hash,
             ],
-        )?;
-
-        if rows != 1 {
-            return Err(format!("Demo track was not indexed: {}", track.rel_path).into());
-        }
-
-        let id: i64 = conn.query_row(
-            "SELECT id FROM tracks WHERE path = ?1",
-            params![track.rel_path],
             |row| row.get(0),
         )?;
         track_ids.insert(track.rel_path, id);
@@ -604,20 +594,6 @@ fn synth_sample(seed: u32, frame: u32, sample_rate: u32) -> i16 {
     let signal = (pad * (0.42 + pulse * 0.22) + bass + shimmer).clamp(-0.9, 0.9);
 
     (signal * i16::MAX as f32 * 0.48) as i16
-}
-
-fn hash_file(path: &Path) -> DemoResult<String> {
-    let mut file = File::open(path)?;
-    let mut hasher = blake3::Hasher::new();
-    let mut buf = [0u8; 8 * 1024];
-    loop {
-        let read = file.read(&mut buf)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buf[..read]);
-    }
-    Ok(hasher.finalize().to_hex().to_string())
 }
 
 fn now_secs() -> i64 {

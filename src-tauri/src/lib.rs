@@ -218,16 +218,11 @@ pub fn run() {
                     .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
             }
             let library = if demo_mode {
-                library::LibraryState::new_in_memory(data_dir, app.handle().clone())
+                library::LibraryState::new_demo(data_dir, app.handle().clone())
             } else {
                 library::LibraryState::new(data_dir, app.handle().clone())
             }
             .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
-            if demo_mode {
-                library
-                    .seed_demo_content()
-                    .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;
-            }
             let device_settings = library
                 .get_device_settings()
                 .map_err(|e| Box::<dyn std::error::Error>::from(e.to_string()))?;

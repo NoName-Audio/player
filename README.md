@@ -328,9 +328,9 @@ For a deeper architecture write-up, see [DESIGN.md](./DESIGN.md).
 
 - Node.js 20+.
 - pnpm.
-- Rust toolchain.
+- Rust 1.94 or newer.
 - CMake and a C/C++ toolchain, to compile the bundled libopus.
-- Tauri system dependencies for your platform. On Linux: webkit2gtk-4.1, ALSA (libasound), libappindicator3, and librsvg2.
+- Tauri system dependencies for your platform. On Linux: webkit2gtk-4.1 (WebKitGTK 2.40+), ALSA (libasound), libappindicator3, and librsvg2.
 - Android SDK/NDK if you want Android builds.
 
 ### Install
@@ -424,7 +424,8 @@ replacement. Existing OS credentials remain unchanged when this flag is omitted.
 
 ### Run in demo mode
 
-Demo mode uses a separate, seeded library and doesn't touch your own:
+Demo mode builds a separate, in-memory library with sample tracks, playlists,
+and listening history before opening the player. It doesn't touch your own library:
 
 ```bash
 pnpm tauri dev -- -- --demo
@@ -459,6 +460,7 @@ diffs, and the comparison log. CI never updates the baselines.
 pnpm build                 # refresh licenses and contributors, frontend typecheck and bundle
 pnpm test:licenses         # tests for the build scripts
 pnpm test:contributors
+cargo fetch --locked --manifest-path plugins/Cargo.toml # cache dependencies for the offline plugin ABI test
 cd src-tauri && cargo test # Rust tests
 ```
 

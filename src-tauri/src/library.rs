@@ -246,7 +246,7 @@ impl LibraryState {
         Self::new_with_storage(data_dir, app_handle, false)
     }
 
-    pub fn new_in_memory(
+    pub fn new_demo(
         data_dir: PathBuf,
         app_handle: tauri::AppHandle,
     ) -> Result<Self, BoxError> {
@@ -256,16 +256,16 @@ impl LibraryState {
     fn new_with_storage(
         data_dir: PathBuf,
         app_handle: tauri::AppHandle,
-        in_memory: bool,
+        demo_mode: bool,
     ) -> Result<Self, BoxError> {
         std::fs::create_dir_all(&data_dir)?;
 
-        let db_path = if in_memory {
+        let db_path = if demo_mode {
             None
         } else {
             Some(data_dir.join("app.db"))
         };
-        let is_new_db = in_memory || db_path.as_ref().map(|path| !path.exists()).unwrap_or(true);
+        let is_existing_db = db_path.as_ref().is_some_and(|path| path.exists());
 
         let conn = match db_path.as_ref() {
             Some(path) => Connection::open(path)?,
@@ -274,17 +274,19 @@ impl LibraryState {
         init_schema(&conn)?;
         purge_internal_library_rows(&conn)?;
         prepare_physical_hash_repair(&conn)?;
-        if !in_memory {
+        if !demo_mode {
             seed_new_tracks_playlist(&conn)?;
         }
         crate::waveform_cache::init(&conn)?;
         crate::loudness::init(&conn)?;
-
+        if demo_mode {
+            crate::demo::seed_demo_database(&conn, &data_dir)?;
+        }
 
         log_library_snapshot("startup", &data_dir, db_path.as_deref(), &conn);
 
         let conn = Arc::new(Mutex::new(conn));
-        {
+        if !demo_mode {
             let worker_conn = Arc::clone(&conn);
             let worker_dir = data_dir.clone();
             let worker_app = app_handle.clone();
@@ -292,17 +294,17 @@ impl LibraryState {
                 if let Err(error) = repair_pending_hashes(&worker_conn, &worker_dir, &worker_app) {
                     eprintln!("[library] hash verification failed: {error}");
                 }
-                if is_new_db {
+                if !is_existing_db {
                     index_directory_async(&worker_conn, &worker_dir, &worker_app);
                 }
             });
         }
-        if !is_new_db {
+        if is_existing_db {
             spawn_album_tag_backfill(Arc::clone(&conn), data_dir.clone(), app_handle.clone());
         }
         start_cover_maintenance(Arc::clone(&conn), data_dir.clone(), app_handle.clone());
         crate::waveform_cache::start(Arc::clone(&conn), data_dir.clone(), app_handle.clone());
-        if !in_memory {
+        if !demo_mode {
             crate::loudness::start(Arc::clone(&conn), data_dir.clone(), app_handle.clone());
         }
         start_watcher(data_dir.clone(), Arc::clone(&conn), app_handle)?;
@@ -561,11 +563,6 @@ impl LibraryState {
     /// Sync merges metadata by segment identity, so indexing must finish first.
     pub(crate) fn reindex_for_sync(&self, app: &tauri::AppHandle) {
         index_directory_async(&self.conn, &self.data_dir, app);
-    }
-
-    pub fn seed_demo_content(&self) -> Result<(), BoxError> {
-        let conn = self.conn.lock().unwrap();
-        crate::demo::seed_demo_database(&conn, &self.data_dir)
     }
 
     pub fn get_device_settings(&self) -> Result<DeviceSettings, BoxError> {
@@ -4844,6 +4841,33 @@ pub fn unmark_duplicates(
 mod tests {
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn demo_seed_populates_a_fresh_library_without_a_background_scan() {
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("demo-data");
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        crate::waveform_cache::init(&conn).unwrap();
+        crate::loudness::init(&conn).unwrap();
+        crate::demo::prepare_demo_library(&data_dir).unwrap();
+        crate::demo::seed_demo_database(&conn, &data_dir).unwrap();
+
+        let (source, cover_hash): (String, String) = conn
+            .query_row(
+                "SELECT t.source_path, t.cover_hash FROM tracks t
+               JOIN playlist_tracks pt ON pt.track_id = t.id
+               JOIN playlists p ON p.id = pt.playlist_id
+              WHERE p.name = 'Night Drive' AND pt.position = 0
+                AND t.title = 'Midnight Radio' AND t.file_hash IS NOT NULL
+                AND EXISTS (SELECT 1 FROM play_history h WHERE h.track_id = t.id)",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .unwrap();
+        assert!(data_dir.join(source).is_file());
+        assert!(covers::is_stored(&data_dir, &cover_hash));
+    }
 
     #[test]
     fn delete_track_removes_file_and_row_but_preserves_shared_sources() {

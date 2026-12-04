@@ -25,7 +25,7 @@ native-video-static = ["native-video", "ffmpeg-next/static", "ffmpeg-next/softwa
 tempfile = "3"
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2.8", features = [] }
 
 [dependencies]
 ffmpeg-next = { version = "9.1", optional = true, default-features = false, features = ["format", "software-scaling"] }
@@ -34,7 +34,7 @@ player-plugin-sdk = { path = "../plugins/native-sdk" }
 libloading = "0.8"
 tokio = { version = "1", features = ["time"] }
 sha2 = "0.10"
-tauri = { version = "2", features = [] }
+tauri = { version = "2.13", features = [] }
 tauri-plugin-opener = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -69,7 +69,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
 tauri-plugin-process = "2"
-tauri-plugin-dialog = "=2.7.3"
+tauri-plugin-dialog = "=2.9.0"
 tauri-plugin-updater = "2"
 
 [patch.crates-io]
