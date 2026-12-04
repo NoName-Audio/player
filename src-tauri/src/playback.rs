@@ -278,7 +278,6 @@ impl RingBuf {
 
 pub struct PlaybackState {
     inner: Arc<Shared>,
-    decoder: Mutex<Option<thread::JoinHandle<()>>>,
 }
 
 #[cfg(target_os = "android")]
@@ -425,6 +424,8 @@ struct OutputStreamFormat {
 }
 
 struct Shared {
+    /// Serializes playback transitions and owns the active decoder worker.
+    decoder: Mutex<Option<thread::JoinHandle<()>>>,
     source_id: AtomicU64,
     ring: Mutex<RingBuf>,
     ring_cvar: Condvar,
@@ -475,8 +476,8 @@ impl PlaybackState {
 
     pub fn new(app_handle: tauri::AppHandle) -> Self {
         Self {
-            decoder: Mutex::new(None),
             inner: Arc::new(Shared {
+                decoder: Mutex::new(None),
                 source_id: AtomicU64::new(
                     std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
@@ -552,7 +553,7 @@ impl PlaybackState {
 
     fn play_source(&self, mut source: DecodeSource) -> Result<(), String> {
         source.has_video = !source.is_segment && !source.follow_growing && crate::video::has_video(&source.path);
-        let mut decoder = self.decoder.lock().unwrap();
+        let mut decoder = self.inner.decoder.lock().unwrap();
         self.stop_decoder(&mut decoder);
 
         // Reset state
@@ -601,7 +602,7 @@ impl PlaybackState {
     }
 
     pub fn resume(&self) {
-        let _decoder = self.decoder.lock().unwrap();
+        let _decoder = self.inner.decoder.lock().unwrap();
         if self.inner.stop.load(Ordering::SeqCst) {
             return;
         }
@@ -625,7 +626,7 @@ impl PlaybackState {
     }
 
     pub fn stop(&self) {
-        let mut decoder = self.decoder.lock().unwrap();
+        let mut decoder = self.inner.decoder.lock().unwrap();
         self.stop_decoder(&mut decoder);
     }
 
@@ -644,7 +645,7 @@ impl PlaybackState {
     }
 
     pub fn seek(&self, position_secs: f64) {
-        let mut decoder = self.decoder.lock().unwrap();
+        let mut decoder = self.inner.decoder.lock().unwrap();
         // We set a desired position; the decode thread picks it up.
         self.inner
             .position_ms
