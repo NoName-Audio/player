@@ -933,27 +933,17 @@ function identifyTrackFromTrackContext() {
 async function shareTrackFromTrackContext() {
   const track = trackContextMenu.value?.track;
   trackContextMenu.value = null;
-  if (!track) return;
+  if (!track?.path || track.plugin_source) return;
 
   const bridge = (window as any).AndroidBridge;
-  const dataDir = normalizePath(await ensureLibraryDataDir()).replace(/\/$/, '');
-  if (track.plugin_source) return;
-  const absolutePath = `${dataDir}/${normalizePath(track.path).replace(/^\/+/, '')}`;
-  const dataDirPrefix = `${dataDir}/`;
-  const relativePath = absolutePath.startsWith(dataDirPrefix)
-    ? absolutePath.slice(dataDirPrefix.length)
-    : normalizePath(track.path).replace(/^\/+/, '');
 
   if (bridge?.shareFile) {
-    bridge.shareFile(relativePath);
+    bridge.shareFile(track.path);
     return;
   }
 
   try {
-    await invoke('reveal_track_in_folder', {
-      path: absolutePath,
-      absolute: true,
-    });
+    await invoke('reveal_track_in_folder', { path: track.path });
   } catch (error) {
     console.error('Failed to reveal shared track:', error);
     alert(`Failed to reveal track in folder.\n${String(error)}`);
@@ -5356,7 +5346,7 @@ onUnmounted(() => {
         <button v-if="hasArtistPage(trackContextMenu.track.artist)" class="playlist-menu-item" @click="openArtist(trackContextMenu.track.artist); if (trackContextMenu.fromDetail) showDetail = false; trackContextMenu = null">Go to artist</button>
         <button v-if="trackContextMenu.track.album" class="playlist-menu-item" @click="openAlbum(trackContextMenu.track.album, trackContextMenu.track.album_artist_or_artist ?? ''); if (trackContextMenu.fromDetail) showDetail = false; trackContextMenu = null">Go to album</button>
         <button v-for="action in pluginTrackActions" :key="action.key" class="playlist-menu-item" @click="runPluginTrackAction(action)">{{ action.label }}</button>
-        <button class="playlist-menu-item" @click="shareTrackFromTrackContext">Share</button>
+        <button v-if="trackContextMenu.track.path && !trackContextMenu.track.plugin_source" class="playlist-menu-item" @click="shareTrackFromTrackContext">Share</button>
         <button class="playlist-menu-item" @click="addTrackToPlaylistFromTrackContext">Add to playlist</button>
         <button class="playlist-menu-item" @click="editTrackFromTrackContext">Edit metadata</button>
         <button v-if="trackContextMenu.fromDetail && canShowPlaybackVideo && trackContextMenu.track.id > 0 && !trackContextMenu.track.plugin_source && trackContextMenu.track.id === nowPlaying?.id" class="playlist-menu-item" :disabled="savingFrameCover" @click="saveVideoFrameCover">Use current frame as cover</button>

@@ -1,7 +1,7 @@
 //! Player's runtime package registry and capability gateway.
 pub mod android;
 mod catalog;
-mod import_media;
+pub(crate) mod import_media;
 pub mod model;
 pub mod native;
 #[cfg(target_os = "android")]

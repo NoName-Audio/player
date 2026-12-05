@@ -35,7 +35,7 @@ const resultButton = (path: string | undefined, resourceId: string, action: stri
 const openDownload = ref<string>();
 const formats = [
   { title: 'Audio', label: 'WebM/Opus', video: false },
-  { title: 'Video', label: 'MP4', video: true },
+  { title: 'Video', label: 'Best quality', video: true },
 ];
 const previewChoices = new Map<string, { video: boolean; saveData: boolean }>();
 function chooseDownload(action: string, resourceId: string, button: string, video: boolean, saveData: boolean) {

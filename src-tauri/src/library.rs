@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
 use std::process::{Command as ProcessCommand, ExitStatus};
 use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
@@ -294,7 +294,16 @@ impl LibraryState {
                 if let Err(error) = repair_pending_hashes(&worker_conn, &worker_dir, &worker_app) {
                     eprintln!("[library] hash verification failed: {error}");
                 }
-                if !is_existing_db {
+                if is_existing_db {
+                    match refresh_import_metadata(&worker_conn, &worker_dir) {
+                        Ok(true) => {
+                            use tauri::Emitter;
+                            let _ = worker_app.emit("library-changed", ());
+                        }
+                        Ok(false) => {}
+                        Err(error) => eprintln!("[library] import metadata refresh failed: {error}"),
+                    }
+                } else {
                     index_directory_async(&worker_conn, &worker_dir, &worker_app);
                 }
             });
@@ -1824,6 +1833,36 @@ fn cue_sheet_album_tags(path: &Path) -> Option<AlbumTags> {
     }
 }
 
+// Reindex only plugin imports that predate the import metadata rules.
+fn refresh_import_metadata(conn: &Mutex<Connection>, data_dir: &Path) -> Result<bool, BoxError> {
+    let paths: Vec<String> = {
+        let db = conn.lock().unwrap();
+        let mut stmt = db.prepare(
+            "SELECT t.path FROM tracks t LEFT JOIN indexing_fingerprints f ON f.path = t.path
+             WHERE (t.path GLOB ?1 OR t.path GLOB 'YouTube/*')
+               AND t.manually_edited = 0
+               AND instr(COALESCE(f.fingerprint, ''), ';plugin-import-v1;') = 0",
+        )?;
+        let prefix = format!("{}/*", crate::plugins::import_media::IMPORT_DIRECTORY);
+        let rows = stmt.query_map([prefix], |row| row.get(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    let mut refreshed = false;
+    for path in paths {
+        if !crate::plugins::import_media::is_import(Path::new(&path)) {
+            continue;
+        }
+        let abs = data_dir.join(path);
+        if abs.is_file() {
+            match index_file(&conn.lock().unwrap(), data_dir, &abs) {
+                Ok(_) => refreshed = true,
+                Err(error) => eprintln!("[library] could not refresh {}: {error}", abs.display()),
+            }
+        }
+    }
+    Ok(refreshed)
+}
+
 /// Returns `Ok(true)` if a new/updated row was written, `Ok(false)` if skipped.
 pub(crate) fn index_file(conn: &Connection, data_dir: &Path, abs: &Path) -> Result<bool, BoxError> {
     index_file_with_sidecars(conn, data_dir, abs, None)
@@ -1856,6 +1895,8 @@ fn index_file_with_sidecars(conn: &Connection, data_dir: &Path, abs: &Path, side
     }
 
     let rel = rel_path(data_dir, abs);
+    let import = crate::plugins::import_media::is_import(Path::new(&rel));
+    let import_metadata = import.then(|| crate::plugins::import_media::import_metadata_path(abs)).filter(|path| path.is_file());
     {
         #[cfg(feature = "tracy")]
         let _zone = tracing::info_span!(target: "player_lib::profile", "library.index.waveform_check").entered();
@@ -1864,7 +1905,11 @@ fn index_file_with_sidecars(conn: &Connection, data_dir: &Path, abs: &Path, side
     let sidecar_cover = index_sidecar(sidecars, data_dir, abs);
     let mut source_paths = vec![abs];
     if let Some(cover) = &sidecar_cover { source_paths.push(&cover.abs_path); }
-    let fingerprint = indexing_fingerprint(&source_paths);
+    if let Some(metadata) = &import_metadata { source_paths.push(metadata); }
+    let fingerprint = indexing_fingerprint(&source_paths).map(|mut value| {
+        if import { value.push_str("plugin-import-v1;"); }
+        value
+    });
     #[cfg(feature = "native-video")]
     let fingerprint = fingerprint.map(|mut value| {
         if crate::video::supported(abs) {
@@ -2010,8 +2055,21 @@ fn index_file_with_sidecars(conn: &Connection, data_dir: &Path, abs: &Path, side
 
     let mut meta = read_audio_meta(abs, sidecar_cover.as_deref());
 
-    // Fall back to path / filename inference when the file has no tags.
-    if meta.title.is_none() && meta.artist.is_none() {
+    if import {
+        if let Some(resource) = import_metadata.and_then(|path| std::fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice::<crate::plugin_sources::ResourceIdentity>(&bytes).ok())
+        {
+            let nonempty = |value: String| (!value.trim().is_empty()).then_some(value);
+            meta.title = nonempty(resource.title).or(meta.title);
+            meta.artist = nonempty(resource.artist).or(meta.artist);
+            meta.album = nonempty(resource.album).or(meta.album);
+            meta.album_artist = nonempty(resource.album_artist).or(meta.album_artist);
+            meta.duration_secs = meta.duration_secs.or(resource.duration_seconds);
+        }
+        if meta.title.is_none() {
+            meta.title = Some(track_name_from_rel(&rel));
+        }
+    } else if meta.title.is_none() && meta.artist.is_none() {
         let duration = meta.duration_secs;
         let cover_data = meta.cover_data.take();
         let cover_mime = meta.cover_mime.take();
@@ -3864,7 +3922,6 @@ pub fn reveal_track_in_folder(
     path: String,
     absolute: Option<bool>,
     state: tauri::State<'_, LibraryState>,
-    app: tauri::AppHandle,
 ) -> Result<(), String> {
     let base_dir = state
         .data_dir
@@ -3889,9 +3946,9 @@ pub fn reveal_track_in_folder(
     }
 
     #[cfg(target_os = "windows")]
-    { reveal_share_target(&existing_target, &app) }
+    { reveal_share_target(&existing_target) }
     #[cfg(not(target_os = "windows"))]
-    { let _ = app; reveal_share_target(&resolved_target) }
+    { reveal_share_target(&resolved_target) }
 }
 
 #[cfg(target_os = "macos")]
@@ -3912,14 +3969,14 @@ fn reveal_share_target(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(target_os = "windows")]
-fn reveal_share_target(path: &Path, app: &tauri::AppHandle) -> Result<(), String> {
-    use tauri_plugin_opener::OpenerExt;
-    if path.is_dir() {
-        app.opener().open_path(path.to_string_lossy(), None::<&str>)
+fn reveal_share_target(path: &Path) -> Result<(), String> {
+    let folder = if path.is_dir() {
+        path
     } else {
-        app.opener().reveal_item_in_dir(path)
-    }
-    .map_err(|error| format!("Failed to open track location in Explorer: {error}"))
+        path.parent().ok_or("Track has no parent directory")?
+    };
+    tauri_plugin_opener::open_path(folder, None::<&str>)
+        .map_err(|error| format!("Failed to open track directory in Explorer: {error}"))
 }
 
 #[cfg(all(
@@ -3958,7 +4015,7 @@ fn reveal_share_target(_path: &Path) -> Result<(), String> {
     Err("Reveal in folder is not supported on this platform".into())
 }
 
-#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[cfg(all(unix, not(any(target_os = "android", target_os = "ios"))))]
 fn reveal_status_result(status: ExitStatus) -> Result<(), String> {
     if status.success() {
         Ok(())
@@ -5103,6 +5160,46 @@ mod tests {
         );
         assert!(apply_identified_metadata(&conn, 99, Some("Missing"), None, None, None).is_err());
         assert_eq!(get_track_by_id(&conn, 1).unwrap().title, saved.title);
+    }
+
+    #[test]
+    fn existing_youtube_imports_group_by_playlist_without_overwriting_manual_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        init_schema(&conn).unwrap();
+        crate::waveform_cache::init(&conn).unwrap();
+
+        for (index, artist) in ["One channel", "Another channel", "Third channel"].into_iter().enumerate() {
+            let folder = root.path().join("YouTube").join(format!("{index:064x}"));
+            std::fs::create_dir_all(&folder).unwrap();
+            let abs = folder.join("shortened.webm");
+            std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio-only.webm"), &abs).unwrap();
+            let resource = crate::plugin_sources::ResourceIdentity {
+                plugin_id: "player.youtube".into(), resource_id: format!("{index:011}"),
+                title: format!("Complete title {index}"), artist: artist.into(),
+                album: "Playlist".into(), album_artist: "Playlist owner".into(),
+                duration_seconds: None, cover_hash: None,
+            };
+            std::fs::write(crate::plugins::import_media::import_metadata_path(&abs), serde_json::to_vec(&resource).unwrap()).unwrap();
+            conn.execute(
+                "INSERT INTO tracks (id, path, title, album, manually_edited) VALUES (?1, ?2, ?3, 'YouTube', ?4)",
+                params![index as i64 + 1, rel_path(root.path(), &abs), "Old title", index == 2],
+            ).unwrap();
+        }
+
+        let conn = Mutex::new(conn);
+        assert!(refresh_import_metadata(&conn, root.path()).unwrap());
+        let db = conn.lock().unwrap();
+        for (id, artist) in [(1, "One channel"), (2, "Another channel")] {
+            let track = get_track_by_id(&db, id).unwrap();
+            assert_eq!(track.title.as_deref(), Some(format!("Complete title {}", id - 1).as_str()));
+            assert_eq!(track.artist.as_deref(), Some(artist));
+            assert_eq!(track.album.as_deref(), Some("Playlist"));
+            assert_eq!(track.album_artist_or_artist.as_deref(), Some("Playlist owner"));
+        }
+        assert_eq!(get_track_by_id(&db, 3).unwrap().title.as_deref(), Some("Old title"));
+        drop(db);
+        assert!(!refresh_import_metadata(&conn, root.path()).unwrap());
     }
 
     #[test]

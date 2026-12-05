@@ -16,6 +16,8 @@ pub struct ResourceIdentity {
     pub artist: String,
     #[serde(default)]
     pub album: String,
+    #[serde(default)]
+    pub album_artist: String,
     pub duration_seconds: Option<f64>,
     pub cover_hash: Option<String>,
 }

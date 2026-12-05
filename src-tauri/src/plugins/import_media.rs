@@ -31,8 +31,28 @@ fn legacy_youtube_directory(root: &Path, id: &str) -> Option<PathBuf> {
     Some(root.join("YouTube").join(key.as_str()))
 }
 
+pub(crate) const IMPORT_DIRECTORY: &str = "Plugin Imports";
+const IMPORT_METADATA: &str = ".player-import.json";
+
+pub(crate) fn import_metadata_path(path: &Path) -> PathBuf {
+    path.with_file_name(IMPORT_METADATA)
+}
+
+pub(crate) fn is_import(relative: &Path) -> bool {
+    let mut parts = relative.iter();
+    let is_hash = |part: &std::ffi::OsStr| part.to_str().is_some_and(|s| {
+        s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+    });
+    let has_resource = match parts.next().and_then(|part| part.to_str()) {
+        Some(IMPORT_DIRECTORY) => parts.next().is_some_and(is_hash) && parts.next().is_some_and(is_hash),
+        Some("YouTube") => parts.next().is_some_and(is_hash),
+        _ => false,
+    };
+    has_resource && parts.next().is_some() && parts.next().is_none()
+}
+
 fn resource_directory(root: &Path, plugin_id: &str, id: &str) -> PathBuf {
-    root.join("Plugin Imports")
+    root.join(IMPORT_DIRECTORY)
         .join(blake3::hash(plugin_id.as_bytes()).to_hex().as_str())
         .join(blake3::hash(id.as_bytes()).to_hex().as_str())
 }
@@ -123,6 +143,24 @@ pub(super) fn save(root: &Path, work: &Path, source: &Path, resource: &ResourceI
     let plugin_id = &resource.plugin_id;
     let id = &resource.resource_id;
     if let Some(existing) = target(root, plugin_id, id)? {
+        // A later search can supply missing metadata without replacing the media.
+        if plugin_id == "player.youtube" {
+            let metadata_path = import_metadata_path(&existing);
+            let previous = fs::read(&metadata_path).ok();
+            let mut merged = previous.as_deref()
+                .and_then(|bytes| serde_json::from_slice::<ResourceIdentity>(bytes).ok())
+                .unwrap_or_else(|| resource.clone());
+            if !resource.title.trim().is_empty() { merged.title.clone_from(&resource.title); }
+            if !resource.artist.trim().is_empty() { merged.artist.clone_from(&resource.artist); }
+            if merged.album.trim().is_empty() && !resource.album.trim().is_empty() {
+                merged.album.clone_from(&resource.album);
+                merged.album_artist.clone_from(&resource.album_artist);
+            }
+            let bytes = serde_json::to_vec(&merged).map_err(|e| e.to_string())?;
+            if previous.as_deref() != Some(bytes.as_slice()) {
+                super::store::write_atomic(&metadata_path, &bytes)?;
+            }
+        }
         return Ok(existing);
     }
     let extension = media_extension(source).ok_or("Unsupported media container")?;
@@ -156,11 +194,24 @@ pub(super) fn save(root: &Path, work: &Path, source: &Path, resource: &ResourceI
     } else {
         fs::copy(source, &staged).map_err(|e| e.to_string())?;
     }
+    if plugin_id == "player.youtube" {
+        let bytes = serde_json::to_vec(resource).map_err(|e| e.to_string())?;
+        fs::write(staging.path().join(IMPORT_METADATA), bytes).map_err(|e| e.to_string())?;
+    }
 
     // Publish the entire resource directory. A competing process that already
     // published a nonempty directory wins, even if it used a different title.
     // Remove an empty directory left by library deletion. This never removes
     // a competing import, and also allows publication on Windows.
+    if directory.is_dir() {
+        check_contained(root, &directory)?;
+        if target(root, plugin_id, id)?.is_none() {
+            // A file deleted outside Player can leave only its import metadata.
+            for name in [IMPORT_METADATA, ".player-import.bak"] {
+                let _ = fs::remove_file(directory.join(name));
+            }
+        }
+    }
     let _ = fs::remove_dir(&directory);
     match fs::rename(staging.path(), &directory) {
         Ok(()) => Ok(directory.join(filename)),
@@ -195,7 +246,7 @@ fn write_tags(source: &Path, target: &Path, extension: &str, resource: &Resource
             streams[stream.index()] = Some(dest.index());
         }
         let mut tags = input.metadata().to_owned();
-        for (key, value) in [("title", &resource.title), ("artist", &resource.artist), ("album", &resource.album)] {
+        for (key, value) in [("title", &resource.title), ("artist", &resource.artist), ("album", &resource.album), ("album_artist", &resource.album_artist)] {
             if !value.trim().is_empty() {
                 tags.set(key, &value.replace('\0', ""));
             }
@@ -243,7 +294,7 @@ fn legacy_youtube_presence_tracks_the_saved_file() {
     assert_eq!(target(&root, "player.youtube", id).unwrap(), Some(file.clone()));
     let resource = ResourceIdentity {
         plugin_id: "player.youtube".into(), resource_id: id.into(),
-        title: "New title".into(), artist: String::new(), album: String::new(),
+        title: "New title".into(), artist: String::new(), album: String::new(), album_artist: String::new(),
         duration_seconds: None, cover_hash: None,
     };
     assert_eq!(save(&root, &root, &root.join("new.webm"), &resource).unwrap(), file);
@@ -264,7 +315,7 @@ fn copied_media_is_deduplicated_only_within_its_plugin_and_resource() {
     fs::write(&source, b"media").unwrap();
     let mut resource = ResourceIdentity {
         plugin_id: "test.first".into(), resource_id: "../../opaque:id".into(),
-        title: "First title".into(), artist: String::new(), album: String::new(),
+        title: "First title".into(), artist: String::new(), album: String::new(), album_artist: String::new(),
         duration_seconds: None, cover_hash: None,
     };
     let first = save(&library, &work, &source, &resource).unwrap();
@@ -299,7 +350,7 @@ mod tests {
         std::fs::copy(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/audio-only.webm"), &input).unwrap();
         let mut resource = ResourceIdentity {
             plugin_id: "player.youtube".into(), resource_id: "abcdefghijk".into(),
-            title: "A title".into(), artist: "An artist".into(), album: "An album".into(),
+            title: "A title".into(), artist: "An artist".into(), album: "An album".into(), album_artist: "Playlist owner".into(),
             duration_seconds: None, cover_hash: None,
         };
         let saved = save(&root, &root, &input, &resource).unwrap();

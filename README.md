@@ -174,7 +174,7 @@ does not open a permission prompt from the background.
 - Regular playlists and smart playlists driven by filter rules, with pinning to the home screen.
 - Fast paged library and search, so large libraries stay responsive.
 - Playing a pinned regular or smart playlist from Home, including a preview row, continues through the full playlist by fetching queue pages as needed rather than stopping at the preview or loading every track upfront.
-- Reveal a track's file in the file manager, or share it (Android).
+- **Share** in a track’s menu opens the file manager (the containing folder in Windows Explorer) or the system share sheet on Android.
 
 ### Sync, discovery, and remote playback
 

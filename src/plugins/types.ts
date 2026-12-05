@@ -50,6 +50,7 @@ export interface PluginInfo {
 }
 export interface ResourceIdentity {
   pluginId: string; resourceId: string; title: string; artist: string; album: string;
+  albumArtist?: string;
   durationSeconds: number | null; coverHash: string | null;
 }
 export interface PlaybackSnapshot {

@@ -423,6 +423,7 @@ impl PluginState {
             || resource.title.len() > 2000
             || resource.artist.len() > 2000
             || resource.album.len() > 2000
+            || resource.album_artist.len() > 2000
         {
             return Err("Invalid resource metadata".into());
         }
