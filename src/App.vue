@@ -25,7 +25,6 @@ import {
 import {
   normalizeNonNegativeInteger,
   normalizeOptionalInteger,
-  normalizePath,
   normalizeTrackTagsInput,
   parseTrackDateInput,
   trackDateInputValue,
