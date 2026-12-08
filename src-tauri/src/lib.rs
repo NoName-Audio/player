@@ -30,6 +30,30 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::f32::consts::PI;
 use std::sync::Once;
 
+#[cfg(target_os = "android")]
+#[no_mangle]
+extern "system" fn Java_dev_verncat_player_MainActivity_restorePlaybackWindow(
+    _env: jni::JNIEnv,
+    _activity: jni::objects::JObject,
+) {
+    use tauri::Manager;
+    if let Some(app) = playback::media_service_app() {
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if handle.get_webview_window("main").is_none() {
+                let Some(config) = handle.config().app.windows.iter().find(|window| window.label == "main") else {
+                    return;
+                };
+                let result = tauri::WebviewWindowBuilder::from_config(&handle, config)
+                    .and_then(|builder| builder.build());
+                if let Err(error) = result {
+                    tracing::error!(%error, "Could not restore Android player window");
+                }
+            }
+        });
+    }
+}
+
 #[tauri::command]
 fn android_share_ready(app: tauri::AppHandle) {
     #[cfg(target_os = "android")]
@@ -375,6 +399,14 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application")
         .run(|app, event| {
+            #[cfg(target_os = "android")]
+            if let tauri::RunEvent::ExitRequested { code: None, ref api, .. } = event {
+                use tauri::Manager;
+                let state = app.state::<playback::PlaybackState>();
+                if state.has_background_session() {
+                    api.prevent_exit();
+                }
+            }
             if matches!(event, tauri::RunEvent::Exit) {
                 loudness::cancel();
                 plugins::shutdown(app);

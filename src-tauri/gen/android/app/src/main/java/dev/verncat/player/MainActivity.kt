@@ -16,6 +16,10 @@ import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updatePadding
 import org.json.JSONArray
 import java.io.File
 import java.lang.ref.WeakReference
@@ -73,6 +77,13 @@ class MainActivity : TauriActivity() {
         webViewRef = WeakReference(webView)
         applyFontScale(webView, resources.configuration)
         webView.addJavascriptInterface(object : Any() {
+
+            @JavascriptInterface
+            fun primaryStoragePath(): String? = try {
+                Environment.getExternalStorageDirectory().canonicalPath
+            } catch (_: java.io.IOException) {
+                null
+            }
 
             @JavascriptInterface
             fun openFolder(relativePath: String) {
@@ -168,6 +179,8 @@ class MainActivity : TauriActivity() {
         webViewRef?.get()?.let { applyFontScale(it, newConfig) }
     }
 
+    private external fun restorePlaybackWindow()
+
     override fun onCreate(savedInstanceState: Bundle?) {
         instance = WeakReference(this)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -189,6 +202,15 @@ class MainActivity : TauriActivity() {
         }
 
         super.onCreate(savedInstanceState)
+        // Older WebViews don't expose Android navigation bars through CSS safe-area insets.
+        // Keep the WebView viewport above the bar even when drawing edge-to-edge.
+        ViewCompat.setOnApplyWindowInsetsListener(findViewById(android.R.id.content)) { content, insets ->
+            val navigationBars = WindowInsetsCompat.Type.navigationBars()
+            val bars = insets.getInsets(navigationBars)
+            content.updatePadding(left = bars.left, right = bars.right, bottom = bars.bottom)
+            WindowInsetsCompat.Builder(insets).setInsets(navigationBars, Insets.NONE).build()
+        }
+        restorePlaybackWindow()
         if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
             ShareInbox.receive(applicationContext, intent)
         }
@@ -210,7 +232,15 @@ class MainActivity : TauriActivity() {
     override fun onDestroy() {
         shareDialog?.dismiss()
         shareDialog = null
+        if (instance?.get() === this) instance = null
+        val webView = webViewRef?.get()
+        webViewRef = null
         super.onDestroy()
+        if (!isChangingConfigurations && webView != null) {
+            // Wry drops the native bindings but does not destroy the Android WebView.
+            (webView.parent as? android.view.ViewGroup)?.removeView(webView)
+            webView.destroy()
+        }
         multicastLock?.release()
         multicastLock = null
     }

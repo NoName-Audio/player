@@ -54,7 +54,7 @@ internal class ApkInstallArgs {
 
 /** Installed APKs only. Code executes with Player's permissions, in Player's process. */
 @TauriPlugin
-class ApkPlugins(private val activity: Activity) : Plugin(activity) {
+class ApkPlugins(activity: Activity) : Plugin(activity) {
     private companion object {
         val executor = Executors.newSingleThreadExecutor()
         var sharedRuntime: InstalledApkRuntime? = null
@@ -64,10 +64,25 @@ class ApkPlugins(private val activity: Activity) : Plugin(activity) {
         sharedRuntime ?: InstalledApkRuntime(activity.applicationContext).also { sharedRuntime = it }
     }
     init { runtime.activity = java.lang.ref.WeakReference(activity) }
-    private val installer = CatalogApkInstaller(activity, runtime, ::startActivityForResult)
-    private val selfUpdater = SelfUpdater(activity, ::startActivityForResult)
+    @Volatile private var installer: CatalogApkInstaller? = CatalogApkInstaller(activity, runtime, ::startActivityForResult)
+    @Volatile private var selfUpdater: SelfUpdater? = SelfUpdater(activity, ::startActivityForResult)
 
-    override fun onDestroy() { selfUpdater.close(); installer.close(); executor.execute { runtime.closeAll() } }
+    override fun onResume(activity: androidx.appcompat.app.AppCompatActivity) {
+        if (runtime.activity?.get() === activity) return
+        runtime.activity = java.lang.ref.WeakReference(activity)
+        installer = CatalogApkInstaller(activity, runtime, ::startActivityForResult)
+        selfUpdater = SelfUpdater(activity, ::startActivityForResult)
+    }
+
+    override fun onDestroy(activity: androidx.appcompat.app.AppCompatActivity) {
+        if (runtime.activity?.get() !== activity) return
+        runtime.activity = null
+        selfUpdater?.close()
+        installer?.close()
+        selfUpdater = null
+        installer = null
+        executor.execute { runtime.closeAll() }
+    }
 
     private fun perform(invoke: Invoke, block: () -> JSObject) {
         executor.execute {
@@ -83,19 +98,19 @@ class ApkPlugins(private val activity: Activity) : Plugin(activity) {
     @Command fun discover(invoke: Invoke) = perform(invoke) { runtime.discover() }
     @Command fun call(invoke: Invoke) = perform(invoke) { runtime.call(invoke.parseArgs(ApkCallArgs::class.java)) }
     @Command fun deactivate(invoke: Invoke) = perform(invoke) { runtime.deactivate(invoke.parseArgs(ApkDeactivateArgs::class.java)) }
-    @Command fun installCatalog(invoke: Invoke) = installer.install(invoke)
+    @Command fun installCatalog(invoke: Invoke) { installer?.install(invoke) ?: invoke.reject("Player window is closed") }
     @app.tauri.annotation.ActivityCallback
-    fun catalogPermissionResult(invoke: Invoke, result: androidx.activity.result.ActivityResult) = installer.permissionResult(invoke)
+    fun catalogPermissionResult(invoke: Invoke, result: androidx.activity.result.ActivityResult) { installer?.permissionResult(invoke) }
     @app.tauri.annotation.ActivityCallback
-    fun catalogInstallResult(invoke: Invoke, result: androidx.activity.result.ActivityResult) = installer.installResult(invoke, result)
-    @Command fun selfUpdateStart(invoke: Invoke) = selfUpdater.start(invoke)
-    @Command fun selfUpdateStatus(invoke: Invoke) = selfUpdater.snapshot(invoke)
-    @Command fun selfUpdateContinue(invoke: Invoke) = selfUpdater.continueUpdate(invoke)
-    @Command fun selfUpdateCancel(invoke: Invoke) = selfUpdater.cancel(invoke)
+    fun catalogInstallResult(invoke: Invoke, result: androidx.activity.result.ActivityResult) { installer?.installResult(invoke, result) }
+    @Command fun selfUpdateStart(invoke: Invoke) { selfUpdater?.start(invoke) ?: invoke.reject("Player window is closed") }
+    @Command fun selfUpdateStatus(invoke: Invoke) { selfUpdater?.snapshot(invoke) ?: invoke.reject("Player window is closed") }
+    @Command fun selfUpdateContinue(invoke: Invoke) { selfUpdater?.continueUpdate(invoke) ?: invoke.reject("Player window is closed") }
+    @Command fun selfUpdateCancel(invoke: Invoke) { selfUpdater?.cancel(invoke) ?: invoke.reject("Player window is closed") }
     @app.tauri.annotation.ActivityCallback
-    fun selfUpdatePermissionResult(invoke: Invoke, result: androidx.activity.result.ActivityResult) = selfUpdater.permissionResult(invoke)
+    fun selfUpdatePermissionResult(invoke: Invoke, result: androidx.activity.result.ActivityResult) { selfUpdater?.permissionResult(invoke) }
     @app.tauri.annotation.ActivityCallback
-    fun selfUpdateInstallResult(invoke: Invoke, result: androidx.activity.result.ActivityResult) = selfUpdater.installResult(result)
+    fun selfUpdateInstallResult(invoke: Invoke, result: androidx.activity.result.ActivityResult) { selfUpdater?.installResult(result) }
 }
 
 /** APKs are independently shrunk: even unrelated dependencies can acquire the same name.

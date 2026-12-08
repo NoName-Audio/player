@@ -202,7 +202,7 @@ does not open a permission prompt from the background.
 - Search separates the local library and enabled plugin sources into tabs with a shared query field in the top bar. On narrow layouts, the search icon opens a full-width field that collapses when focus leaves it; the current query and a Clear button remain visible below the source tabs.
 - Pinned playlist cards on Home use the first track with a cover in playlist order, including Flexible Playlists. The playlist type icon stays visible over the cover or on the default placeholder.
 - The first launch after installing or upgrading creates the **New Tracks** flexible playlist and pins it to Home. It sorts by date added, newest first. The playlist is not recreated if deleted or pinned again if unpinned.
-- On Android, headset, notification, and lock-screen play/pause controls operate local playback without requiring the player window to be open.
+- On Android, swiping Player out of Recents keeps the current local track playing. The media notification can pause or resume it and reopen Player at the current position. Skipping and seeking still require the player window; playback does not survive a force stop or process kill.
 - Now-playing view with a Three.js/WebGL album card.
 - Dark and light themes (or following the system) with a choice of accent color and header gradient.
 - Settings page for library tools, audio output, device identity and sync, Soulseek, and appearance (theme, accent color, gradient, tint, reduced motion).
@@ -562,6 +562,17 @@ or sent when downloading avatars.
 pnpm android:build
 pnpm android:build-deploy
 ```
+
+For a standalone emulator build with the UI bundled in the APK, run
+`pnpm tauri android build --debug --apk --target aarch64` for an ARM64 emulator,
+then install the freshly built `app-universal-debug.apk` with `adb -s <emulator-serial> install -r <apk>`.
+Unlike an `android dev` install, this builds the UI into the APK and does not need Vite running.
+
+Android reserves the navigation bar in the native window layout so the sidebar's
+Settings link remains tappable even on WebViews without CSS safe-area support.
+Settings → Library shows the full Android storage path (for example,
+`/storage/emulated/0/Player`) rather than the `/sdcard` alias.
+
 Native updater regression tests live in `SelfUpdaterTest`. Run them on an isolated emulator,
 not a production device: the permission test opens Android settings and the package installer.
 Pass instrumentation arguments `compatibleApk` and `foreignApk` pointing to readable test APKs

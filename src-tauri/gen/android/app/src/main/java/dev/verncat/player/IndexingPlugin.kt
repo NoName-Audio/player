@@ -26,7 +26,8 @@ internal class IndexingProgressArgs {
 
 /** Native Rust owns scan lifetime; this bridge never depends on the WebView. */
 @TauriPlugin
-class IndexingPlugin(private val activity: Activity) : Plugin(activity) {
+class IndexingPlugin(activity: Activity) : Plugin(activity) {
+    private val context = activity.applicationContext
     private val main = Handler(Looper.getMainLooper())
 
     @Command
@@ -35,8 +36,9 @@ class IndexingPlugin(private val activity: Activity) : Plugin(activity) {
             val session = invoke.parseArgs(IndexingSessionArgs::class.java).sessionId
             require(session.isNotBlank()) { "Missing indexing session" }
             main.post {
-                val preferences = activity.getSharedPreferences("indexing-notifications", Activity.MODE_PRIVATE)
-                if (android.os.Build.VERSION.SDK_INT >= 33 && activity.hasWindowFocus() &&
+                val activity = MainActivity.instance?.get()
+                val preferences = context.getSharedPreferences("indexing-notifications", Activity.MODE_PRIVATE)
+                if (android.os.Build.VERSION.SDK_INT >= 33 && activity?.hasWindowFocus() == true &&
                     !preferences.getBoolean("asked", false) &&
                     activity.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) !=
                     android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -64,12 +66,12 @@ class IndexingPlugin(private val activity: Activity) : Plugin(activity) {
                     }
                 }
                 try {
-                    val intent = Intent(activity, IndexingService::class.java)
+                    val intent = Intent(context, IndexingService::class.java)
                         .putExtra(IndexingService.SESSION, session)
                         .putExtra(IndexingService.RECEIVER, receiver)
                     // minSdk is 26. Android's background-start/permission exceptions
                     // reach Rust; do not claim protection before startForeground ran.
-                    activity.startForegroundService(intent)
+                    context.startForegroundService(intent)
                     main.postDelayed(timeout, 10_000)
                 } catch (error: Exception) {
                     settled = true

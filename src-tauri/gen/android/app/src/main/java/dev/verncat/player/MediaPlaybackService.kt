@@ -13,6 +13,8 @@ import android.media.session.MediaSession
 import android.media.session.PlaybackState
 import android.os.Build
 import android.os.IBinder
+import android.os.Handler
+import android.os.Looper
 
 class MediaPlaybackService : Service() {
 
@@ -26,6 +28,14 @@ class MediaPlaybackService : Service() {
     private var currentPositionMs = 0L
     private var currentDurationMs = 0L
     private var started = false
+    private var taskRemoved = false
+    private val main = Handler(Looper.getMainLooper())
+    private val checkDetachedPlayback = object : Runnable {
+        override fun run() {
+            if (!taskRemoved || !local || MainActivity.instance?.get() != null) return
+            if (canControlLocalPlayback()) main.postDelayed(this, 1000) else stopSelf()
+        }
+    }
 
     companion object {
         const val ACTION_UPDATE = "dev.verncat.player.UPDATE"
@@ -65,6 +75,8 @@ class MediaPlaybackService : Service() {
     }
 
     private external fun setLocalPlaying(playing: Boolean): Int
+    private external fun setLocalSessionActive(active: Boolean)
+    private external fun canControlLocalPlayback(): Boolean
 
     private fun requestPlayback(playing: Boolean, remoteAction: String = if (playing) "play" else "pause") {
         if (!local) {
@@ -86,8 +98,14 @@ class MediaPlaybackService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
+        if (intent == null || (!started && intent.action != ACTION_UPDATE)) {
+            // Stale notification actions cannot restore an in-memory Rust session.
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        when (intent.action) {
             ACTION_UPDATE -> {
+                taskRemoved = false
                 currentTitle      = intent.getStringExtra(EXTRA_TITLE)     ?: currentTitle
                 currentArtist     = intent.getStringExtra(EXTRA_ARTIST)    ?: currentArtist
                 currentIsPlaying  = intent.getBooleanExtra(EXTRA_IS_PLAYING, currentIsPlaying)
@@ -103,7 +121,7 @@ class MediaPlaybackService : Service() {
                     ACTION_PLAY -> requestPlayback(true)
                     ACTION_PAUSE -> requestPlayback(false)
                 }
-                if (started) return START_STICKY
+                if (started) return START_NOT_STICKY
             }
         }
         updateSession()
@@ -118,7 +136,19 @@ class MediaPlaybackService : Service() {
         } else {
             nm.notify(NOTIF_ID, notif)
         }
-        return START_STICKY
+        setLocalSessionActive(local)
+        return START_NOT_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        super.onTaskRemoved(rootIntent)
+        taskRemoved = true
+        if (!local) {
+            stopSelf()
+            return
+        }
+        main.removeCallbacks(checkDetachedPlayback)
+        main.postDelayed(checkDetachedPlayback, 1000)
     }
 
     private fun updateSession() {
@@ -200,6 +230,8 @@ class MediaPlaybackService : Service() {
     }
 
     override fun onDestroy() {
+        main.removeCallbacks(checkDetachedPlayback)
+        if (started) setLocalSessionActive(false)
         super.onDestroy()
         mediaSession.release()
     }
