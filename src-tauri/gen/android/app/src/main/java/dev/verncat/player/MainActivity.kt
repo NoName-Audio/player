@@ -79,6 +79,13 @@ class MainActivity : TauriActivity() {
         webView.addJavascriptInterface(object : Any() {
 
             @JavascriptInterface
+            fun primaryStoragePath(): String? = try {
+                Environment.getExternalStorageDirectory().canonicalPath
+            } catch (_: java.io.IOException) {
+                null
+            }
+
+            @JavascriptInterface
             fun openFolder(relativePath: String) {
                 val encoded = Uri.encode(relativePath)
                 val uri = Uri.parse(

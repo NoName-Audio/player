@@ -1572,6 +1572,12 @@ const syncError = ref('');
 const settingsActionError = ref('');
 const settingsActionMessage = ref('');
 const libraryDataDir = ref<string | null>(null);
+const displayedLibraryDataDir = computed(() => {
+  const path = libraryDataDir.value;
+  if (!path?.startsWith('/sdcard/')) return path;
+  const storage = (window as any).AndroidBridge?.primaryStoragePath?.();
+  return storage ? `${storage}${path.slice('/sdcard'.length)}` : path;
+});
 let unlistenDragDrop: (() => void) | null = null;
 const fileDragActive = ref(false);
 
@@ -5277,7 +5283,7 @@ onUnmounted(() => {
           <SettingsView
             v-model:show-duplicate-tracks="showDuplicateTracks"
             :section="activeNav === 'about' ? 'about' : settingsSection"
-            :data-dir="libraryDataDir"
+            :data-dir="displayedLibraryDataDir"
             :index-busy="libraryScanBusy"
             :index-current="indexCurrent" :index-total="indexTotal" :index-done="indexDone" :index-added="indexAdded"
             :identify-busy="identifyPreparing || (identifyRunning && !identifyDone)" :action-error="settingsActionError" :action-message="settingsActionMessage"

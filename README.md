@@ -568,6 +568,8 @@ Unlike an `android dev` install, this builds the UI into the APK and does not ne
 
 Android reserves the navigation bar in the native window layout so the sidebar's
 Settings link remains tappable even on WebViews without CSS safe-area support.
+Settings → Library shows the full Android storage path (for example,
+`/storage/emulated/0/Player`) rather than the `/sdcard` alias.
 
 Native updater regression tests live in `SelfUpdaterTest`. Run them on an isolated emulator,
 not a production device: the permission test opens Android settings and the package installer.
