@@ -25,7 +25,7 @@ import java.util.concurrent.TimeUnit
 @TauriPlugin
 class ShareInboxPlugin(activity: Activity) : Plugin(activity) {
     @Command
-    fun awaitItems(invoke: Invoke) = ShareInbox.await(this, invoke)
+    fun awaitItems(invoke: Invoke) = ShareInbox.await(invoke)
 
     @Command
     fun chooseHandler(invoke: Invoke) {
@@ -48,11 +48,6 @@ class ShareInboxPlugin(activity: Activity) : Plugin(activity) {
             activity.showShareDialog(dialog)
         }
     }
-
-    override fun onDestroy() {
-        ShareInbox.detach(this)
-        super.onDestroy()
-    }
 }
 
 /** One consumer and one FIFO batch per intent, independent of when the WebView starts. */
@@ -68,21 +63,16 @@ internal object ShareInbox {
     private val worker = ThreadPoolExecutor(1, 1, 0, TimeUnit.SECONDS,
         ArrayBlockingQueue(MAX_BATCHES), ThreadPoolExecutor.DiscardPolicy())
     private val ready = ArrayDeque<JSONArray>()
-    private var waiter: Pair<ShareInboxPlugin, Invoke>? = null
+    private var waiter: Invoke? = null
 
     @Synchronized
-    fun await(owner: ShareInboxPlugin, invoke: Invoke) {
+    fun await(invoke: Invoke) {
         val items = ready.pollFirst()
         when {
             items != null -> resolve(invoke, items)
             waiter != null -> invoke.reject("A share inbox request is already pending")
-            else -> waiter = owner to invoke
+            else -> waiter = invoke
         }
-    }
-
-    @Synchronized
-    fun detach(owner: ShareInboxPlugin) {
-        if (waiter?.first === owner) waiter = null
     }
 
     private fun resolve(invoke: Invoke, items: JSONArray) {
@@ -91,7 +81,7 @@ internal object ShareInbox {
 
     @Synchronized
     private fun publish(items: JSONArray) {
-        val pending = waiter?.second
+        val pending = waiter
         if (pending == null) ready.addLast(items) else {
             waiter = null
             resolve(pending, items)

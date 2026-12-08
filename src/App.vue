@@ -2661,6 +2661,9 @@ async function restorePlaybackSession() {
     }
     nowPlaying.value = track;
     duration.value = Math.floor(session.playback.duration || track.duration_secs || 0);
+    isPlaying.value = session.playback.playing;
+    currentTime.value = Math.floor(session.playback.position);
+    reconcileProgress(session.playback.position, session.playback.playing);
     const restoresQueue = matchesPlaybackContext(context, session.library_dir, session.playback.source_id, track.id);
     if (context && restoresQueue) {
       const tracks = new Map(session.tracks.map(track => [track.id, track]));

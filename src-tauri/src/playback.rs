@@ -284,6 +284,36 @@ pub struct PlaybackState {
 #[cfg(target_os = "android")]
 static SERVICE_ENGINE: Mutex<std::sync::Weak<Shared>> = Mutex::new(std::sync::Weak::new());
 
+#[cfg(target_os = "android")]
+static LOCAL_SERVICE_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "android")]
+pub(crate) fn media_service_app() -> Option<tauri::AppHandle> {
+    Some(SERVICE_ENGINE.lock().ok()?.upgrade()?.app_handle.clone())
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+extern "system" fn Java_dev_verncat_player_MediaPlaybackService_setLocalSessionActive(
+    _env: jni::JNIEnv,
+    _service: jni::objects::JObject,
+    active: jni::sys::jboolean,
+) {
+    LOCAL_SERVICE_ACTIVE.store(active != 0, Ordering::Release);
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+extern "system" fn Java_dev_verncat_player_MediaPlaybackService_canControlLocalPlayback(
+    _env: jni::JNIEnv,
+    _service: jni::objects::JObject,
+) -> jni::sys::jboolean {
+    use tauri::Manager;
+    u8::from(media_service_app().is_some_and(|app| {
+        app.try_state::<PlaybackState>().is_some_and(|state| state.has_background_session())
+    }))
+}
+
 #[cfg(any(test, target_os = "android"))]
 fn service_transport(
     requested: bool,
@@ -314,8 +344,7 @@ pub extern "system" fn Java_dev_verncat_player_MediaPlaybackService_setLocalPlay
         let Some(engine) = inner.app_handle.try_state::<PlaybackState>() else { return -1 };
         service_transport(
             playing != 0,
-            || !engine.is_stopped() && !engine.is_finished()
-                && engine.inner.current_source.lock().unwrap().is_some(),
+            || engine.has_local_source(),
             || engine.is_playing(),
             |play| if play { engine.resume() } else { engine.pause() },
         )
@@ -469,6 +498,16 @@ struct Shared {
 }
 
 impl PlaybackState {
+    #[cfg(target_os = "android")]
+    fn has_local_source(&self) -> bool {
+        !self.is_stopped() && !self.is_finished() && self.inner.current_source.lock().unwrap().is_some()
+    }
+
+    #[cfg(target_os = "android")]
+    pub(crate) fn has_background_session(&self) -> bool {
+        LOCAL_SERVICE_ACTIVE.load(Ordering::Acquire) && self.has_local_source()
+    }
+
     #[cfg(target_os = "android")]
     pub(crate) fn register_media_service(&self) {
         *SERVICE_ENGINE.lock().unwrap() = Arc::downgrade(&self.inner);
