@@ -560,6 +560,15 @@ or sent when downloading avatars.
 pnpm android:build
 pnpm android:build-deploy
 ```
+
+For a standalone emulator build with the UI bundled in the APK, run
+`pnpm tauri android build --debug --apk --target aarch64` for an ARM64 emulator,
+then install the freshly built `app-universal-debug.apk` with `adb -s <emulator-serial> install -r <apk>`.
+Unlike an `android dev` install, this builds the UI into the APK and does not need Vite running.
+
+Android reserves the navigation bar in the native window layout so the sidebar's
+Settings link remains tappable even on WebViews without CSS safe-area support.
+
 Native updater regression tests live in `SelfUpdaterTest`. Run them on an isolated emulator,
 not a production device: the permission test opens Android settings and the package installer.
 Pass instrumentation arguments `compatibleApk` and `foreignApk` pointing to readable test APKs

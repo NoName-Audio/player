@@ -16,6 +16,10 @@ import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.updatePadding
 import org.json.JSONArray
 import java.io.File
 import java.lang.ref.WeakReference
@@ -189,6 +193,14 @@ class MainActivity : TauriActivity() {
         }
 
         super.onCreate(savedInstanceState)
+        // Older WebViews don't expose Android navigation bars through CSS safe-area insets.
+        // Keep the WebView viewport above the bar even when drawing edge-to-edge.
+        ViewCompat.setOnApplyWindowInsetsListener(findViewById(android.R.id.content)) { content, insets ->
+            val navigationBars = WindowInsetsCompat.Type.navigationBars()
+            val bars = insets.getInsets(navigationBars)
+            content.updatePadding(left = bars.left, right = bars.right, bottom = bars.bottom)
+            WindowInsetsCompat.Builder(insets).setInsets(navigationBars, Insets.NONE).build()
+        }
         if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
             ShareInbox.receive(applicationContext, intent)
         }

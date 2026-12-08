@@ -308,9 +308,10 @@ pub extern "system" fn Java_dev_verncat_player_MediaPlaybackService_setLocalPlay
     playing: jni::sys::jboolean,
 ) -> jni::sys::jint {
     std::panic::catch_unwind(|| {
+        use tauri::Manager;
         let inner = SERVICE_ENGINE.lock().ok().and_then(|engine| engine.upgrade());
         let Some(inner) = inner else { return -1 };
-        let engine = PlaybackState { inner };
+        let Some(engine) = inner.app_handle.try_state::<PlaybackState>() else { return -1 };
         service_transport(
             playing != 0,
             || !engine.is_stopped() && !engine.is_finished()
