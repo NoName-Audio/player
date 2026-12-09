@@ -205,7 +205,7 @@ does not open a permission prompt from the background.
 - On Android, the in-memory local library queue continues after Player is swiped out of Recents, even with the screen locked. The media controls can pause, resume, skip, and seek; reopening Player shows the live track and queue. Playback does not survive a force stop or process kill.
 - Now-playing view with a Three.js/WebGL album card. On mobile, tap the Up next row below the controls to expand the scrollable queue and select an upcoming track. On Android, system Back closes Now Playing before going back to the previous page.
 - Drag a track by its handle in the expanded mobile queue to rearrange the rows directly, without editing the saved playlist. Drag Up next by its collapse arrow, or drop another track on the Up next row to play it next. Tapping outside Now Playing collapses the queue first, then closes the player on the next tap.
-- Track contents bounce lightly within their rows after reordering, unless reduced motion is enabled.
+- The mobile queue animates both opening and closing, including when dismissed by tapping outside. Reduced motion disables these transitions and the row bounce after reordering.
 - On mobile, the library indexing badge stays behind Now Playing while the player is open.
 - With repeat-one enabled, Previous restarts the current track even in its first three seconds.
 - Dark and light themes (or following the system) with a choice of accent color and header gradient.

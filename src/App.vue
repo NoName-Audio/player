@@ -2682,14 +2682,20 @@ async function extendDetailQueue() {
   }
 }
 
-function onDetailQueueToggle(event: Event) {
+const detailQueueOpen = ref(false);
+function setDetailQueueOpen(open: boolean) {
+  if (detailQueueOpen.value === open) return;
   stopDetailQueueDrag?.();
-  if ((event.currentTarget as HTMLDetailsElement).open) void extendDetailQueue();
+  detailQueueOpen.value = open;
+  if (open) void extendDetailQueue();
 }
 
-const detailQueueDisclosure = ref<HTMLDetailsElement | null>(null);
+function toggleDetailQueue(event: MouseEvent) {
+  if (!suppressDetailQueueToggle || !event.detail) setDetailQueueOpen(!detailQueueOpen.value);
+  suppressDetailQueueToggle = false;
+}
 function dismissPlayerDetailBackdrop() {
-  if (detailQueueDisclosure.value?.open) detailQueueDisclosure.value.open = false;
+  if (detailQueueOpen.value) setDetailQueueOpen(false);
   else showDetail.value = false;
 }
 
@@ -2722,10 +2728,10 @@ function startDetailQueueDrag(event: PointerEvent, from: number) {
   const track = displayedQueue.value[from];
   if (detailQueueDrag.value || !event.isPrimary || event.button !== 0 || !track || displayedQueue.value.length < 2) return;
   const handle = event.currentTarget as HTMLElement;
-  const details = handle.closest('details');
+  const details = handle.closest<HTMLElement>('.detail-queue');
   const list = details?.querySelector<HTMLElement>('.detail-queue-list');
-  const firstRow = details?.querySelector('summary');
-  if (!details?.open || !list || !firstRow) return;
+  const firstRow = details?.querySelector('.detail-queue-toggle');
+  if (!detailQueueOpen.value || !details || !list || !firstRow) return;
   stopDetailQueueDrag?.();
   const pointer = event.pointerId;
   const tracks = displayedQueue.value.slice();
@@ -2804,7 +2810,7 @@ function startDetailQueueDrag(event: PointerEvent, from: number) {
   capture.addEventListener('lostpointercapture', end);
 }
 
-watch(showDetail, (open) => { if (!open) stopDetailQueueDrag?.(); });
+watch(showDetail, (open) => { if (!open) setDetailQueueOpen(false); });
 onUnmounted(() => stopDetailQueueDrag?.());
 
 const detailQueueOrder = computed(() => {
@@ -6217,10 +6223,10 @@ onUnmounted(() => {
                 <AppIcon name="repeat-one" v-else :size="20" />
               </button>
             </div>
-            <details ref="detailQueueDisclosure" class="detail-queue" :class="{ 'queue-reduced-motion': reducedMotion }" @toggle="onDetailQueueToggle">
-              <summary :class="{ 'has-next': detailQueueNext, 'queue-dragging': detailQueueDrag?.to === 0 }"
-                @pointerdown.capture="suppressDetailQueueToggle = false"
-                @click="(event) => { if (suppressDetailQueueToggle && event.detail) event.preventDefault(); suppressDetailQueueToggle = false; }">
+            <section class="detail-queue" :class="{ 'queue-reduced-motion': reducedMotion, 'queue-open': detailQueueOpen }">
+              <button type="button" class="detail-queue-toggle" :class="{ 'has-next': detailQueueNext, 'queue-dragging': detailQueueDrag?.to === 0 }"
+                :aria-expanded="detailQueueOpen" aria-controls="detail-queue-panel"
+                @pointerdown.capture="suppressDetailQueueToggle = false" @click="toggleDetailQueue">
                 <span :key="detailQueueNext?.id ?? 'empty'" class="detail-queue-summary-content" :class="{ 'queue-next-animate': !reducedMotion && !detailQueueDrag }">
                   <CoverImage v-if="detailQueueNext" class="detail-queue-cover detail-queue-preview" :src="coverUrl(detailQueueNext.cover_hash, 'small')" :placeholder="placeholderCoverColors(detailQueueNext.file_hash)" />
                   <AppIcon v-else name="queue" :size="20" />
@@ -6232,29 +6238,33 @@ onUnmounted(() => {
                 <span class="detail-queue-arrow" :class="{ 'can-drag': detailQueueRows.length }" @pointerdown="startDetailQueueDrag($event, 0)" @contextmenu.stop.prevent>
                   <AppIcon name="dropdown" class="detail-queue-chevron" :size="18" />
                 </span>
-              </summary>
-              <ol v-if="detailQueueRows.length" class="detail-queue-list" aria-label="Upcoming tracks" @scroll.passive="onDetailQueueScroll">
-                <li v-for="(track, offset) in detailQueueRows" :key="offset" class="detail-queue-row" :data-queue-index="offset + 1"
-                  :class="{ 'queue-dragging': detailQueueDrag?.to === offset + 1 }">
-                  <button type="button" class="detail-queue-track" @click="jumpToQueueItem(offset + 1)">
-                    <span :key="track.id" class="detail-queue-track-content">
-                      <CoverImage class="detail-queue-cover" :src="coverUrl(track.cover_hash, 'small')" :placeholder="placeholderCoverColors(track.file_hash)" />
-                      <span class="detail-queue-meta">
-                        <strong>{{ track.title || track.path }}</strong>
-                        <span>{{ track.artist || 'Unknown artist' }}</span>
-                      </span>
-                      <span class="detail-queue-duration">{{ formatDuration(track.duration_secs) }}</span>
-                    </span>
-                  </button>
-                  <button type="button" class="detail-queue-grip" :aria-label="`Reorder ${track.title || track.path}`"
-                    @pointerdown="startDetailQueueDrag($event, offset + 1)" @contextmenu.stop.prevent
-                    @keydown.up.stop.prevent="moveDetailQueueItem(offset + 1, offset)" @keydown.down.stop.prevent="moveDetailQueueItem(offset + 1, offset + 2)">
-                    <AppIcon name="reorder" :size="20" />
-                  </button>
-                </li>
-              </ol>
-              <p v-else-if="!displayedQueue.length" class="detail-queue-empty">Queue is empty</p>
-            </details>
+              </button>
+              <div id="detail-queue-panel" class="detail-queue-panel" :inert="!detailQueueOpen">
+                <div class="detail-queue-panel-inner">
+                  <ol v-if="detailQueueRows.length" class="detail-queue-list" aria-label="Upcoming tracks" @scroll.passive="onDetailQueueScroll">
+                    <li v-for="(track, offset) in detailQueueRows" :key="offset" class="detail-queue-row" :data-queue-index="offset + 1"
+                      :class="{ 'queue-dragging': detailQueueDrag?.to === offset + 1 }">
+                      <button type="button" class="detail-queue-track" @click="jumpToQueueItem(offset + 1)">
+                        <span :key="track.id" class="detail-queue-track-content">
+                          <CoverImage class="detail-queue-cover" :src="coverUrl(track.cover_hash, 'small')" :placeholder="placeholderCoverColors(track.file_hash)" />
+                          <span class="detail-queue-meta">
+                            <strong>{{ track.title || track.path }}</strong>
+                            <span>{{ track.artist || 'Unknown artist' }}</span>
+                          </span>
+                          <span class="detail-queue-duration">{{ formatDuration(track.duration_secs) }}</span>
+                        </span>
+                      </button>
+                      <button type="button" class="detail-queue-grip" :aria-label="`Reorder ${track.title || track.path}`"
+                        @pointerdown="startDetailQueueDrag($event, offset + 1)" @contextmenu.stop.prevent
+                        @keydown.up.stop.prevent="moveDetailQueueItem(offset + 1, offset)" @keydown.down.stop.prevent="moveDetailQueueItem(offset + 1, offset + 2)">
+                        <AppIcon name="reorder" :size="20" />
+                      </button>
+                    </li>
+                  </ol>
+                  <p v-else-if="!displayedQueue.length" class="detail-queue-empty">Queue is empty</p>
+                </div>
+              </div>
+            </section>
           </div>
       </div>
     </Transition>
@@ -7866,10 +7876,18 @@ section h2 { font-size: var(--fs-h2); font-weight: 800; margin-bottom: var(--spa
     min-width: 0;
     border-top: 1px solid var(--color-border);
   }
-  .detail-sheet:has(.detail-queue[open]) .detail-cover-wrap { display: none; }
-  .detail-queue[open] .detail-queue-chevron { transform: rotate(180deg); }
-  .detail-queue summary.queue-dragging { background: var(--color-surface-hover); }
-  .detail-sheet.has-video:has(.detail-queue[open]) { touch-action: auto; }
+  .detail-cover-wrap { max-height: min(28vh, 260px, 80vw); }
+  .detail-sheet:has(.detail-queue.queue-open) .detail-cover-wrap {
+    max-height: 0;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .detail-sheet:has(.detail-queue:not(.queue-reduced-motion)) .detail-cover-wrap {
+    transition: max-height 240ms cubic-bezier(.2, .8, .25, 1), opacity 120ms ease-out;
+  }
+  .detail-queue.queue-open .detail-queue-chevron { transform: rotate(180deg); }
+  .detail-queue-toggle.queue-dragging { background: var(--color-surface-hover); }
+  .detail-sheet.has-video:has(.detail-queue.queue-open) { touch-action: auto; }
   .has-video .detail-queue {
     grid-row: 5;
     width: min(100%, 360px);
@@ -7877,22 +7895,26 @@ section h2 { font-size: var(--fs-h2); font-weight: 800; margin-bottom: var(--spa
     background: var(--color-bg-elevated);
     color: var(--color-text);
   }
-  .detail-queue summary {
+  .detail-queue-toggle {
     display: flex;
     align-items: center;
     gap: var(--space-3);
     min-height: 44px;
     padding: 0 var(--space-2);
-    font-weight: 600;
     cursor: pointer;
-    list-style: none;
+    width: 100%;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    font-weight: 600;
+    text-align: start;
   }
-  .detail-queue summary.has-next { min-height: 52px; }
+  .detail-queue-toggle.has-next { min-height: 52px; }
   .detail-queue-summary-content { display: flex; flex: 1; align-items: center; gap: var(--space-3); min-width: 0; }
   .detail-queue-summary-content.queue-next-animate { animation: queue-row-settle 240ms ease-out both; }
-  .detail-queue summary::-webkit-details-marker { display: none; }
   .detail-queue-arrow { display: grid; place-items: center; flex: 0 0 44px; height: 44px; }
-  .detail-queue[open] .detail-queue-arrow.can-drag { touch-action: none; user-select: none; cursor: grab; }
+  .detail-queue.queue-open .detail-queue-arrow.can-drag { touch-action: none; user-select: none; cursor: grab; }
   .detail-queue-preview { flex-shrink: 0; }
   .detail-queue-list {
     max-height: min(34dvh, 320px);
@@ -7902,12 +7924,13 @@ section h2 { font-size: var(--fs-h2); font-weight: 800; margin-bottom: var(--spa
     margin: 0;
     padding: 0;
   }
-  .detail-queue[open]:not(.queue-reduced-motion) .detail-queue-list { animation: queue-expand 240ms cubic-bezier(.2, .8, .25, 1); }
-  .detail-queue:not(.queue-reduced-motion) .detail-queue-chevron { transition: transform 240ms ease-out; }
-  @keyframes queue-expand {
-    from { max-height: 0; opacity: 0; }
-    to { max-height: min(34dvh, 320px); opacity: 1; }
+  .detail-queue-panel { display: grid; grid-template-rows: 0fr; opacity: 0; }
+  .detail-queue-panel-inner { min-height: 0; overflow: hidden; }
+  .detail-queue.queue-open .detail-queue-panel { grid-template-rows: 1fr; opacity: 1; }
+  .detail-queue:not(.queue-reduced-motion) .detail-queue-panel {
+    transition: grid-template-rows 240ms cubic-bezier(.2, .8, .25, 1), opacity 180ms ease-out;
   }
+  .detail-queue:not(.queue-reduced-motion) .detail-queue-chevron { transition: transform 240ms ease-out; }
   .detail-queue-row { display: flex; align-items: center; }
   .detail-queue-row.queue-dragging { background: var(--color-surface-hover); }
   .detail-queue:not(.queue-reduced-motion) .detail-queue-track-content {
