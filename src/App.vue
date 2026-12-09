@@ -6060,6 +6060,26 @@ onUnmounted(() => {
                 <AppIcon name="repeat-one" v-else :size="20" />
               </button>
             </div>
+            <details class="detail-queue">
+              <summary>
+                <AppIcon name="queue" :size="20" />
+                <span>Queue</span>
+                <span class="detail-queue-count">{{ displayedQueue.length }} upcoming</span>
+              </summary>
+              <ol v-if="displayedQueue.length" class="detail-queue-list" aria-label="Upcoming tracks">
+                <li v-for="(track, index) in displayedQueue" :key="index">
+                  <button type="button" class="detail-queue-track" @click="jumpToQueueItem(index)">
+                    <CoverImage class="detail-queue-cover" :src="coverUrl(track.cover_hash, 'small')" :placeholder="placeholderCoverColors(track.file_hash)" />
+                    <span class="detail-queue-meta">
+                      <strong>{{ track.title || track.path }}</strong>
+                      <span>{{ track.artist || 'Unknown artist' }}</span>
+                    </span>
+                    <span class="detail-queue-duration">{{ formatDuration(track.duration_secs) }}</span>
+                  </button>
+                </li>
+              </ol>
+              <p v-else class="detail-queue-empty">Queue is empty</p>
+            </details>
           </div>
       </div>
     </Transition>
@@ -7620,6 +7640,8 @@ section h2 { font-size: var(--fs-h2); font-weight: 800; margin-bottom: var(--spa
   width: 100%;
 }
 
+.detail-queue { display: none; }
+
 .detail-play-btn {
   width: 60px; height: 60px;
   border-radius: 50%;
@@ -7662,6 +7684,66 @@ section h2 { font-size: var(--fs-h2); font-weight: 800; margin-bottom: var(--spa
   .detail-sheet {
     backdrop-filter: none;
   }
+
+  .detail-queue {
+    display: block;
+    min-width: 0;
+    border-top: 1px solid var(--color-border);
+  }
+  .detail-sheet:has(.detail-queue[open]) .detail-cover-wrap { display: none; }
+  .detail-sheet.has-video:has(.detail-queue[open]) { touch-action: auto; }
+  .has-video .detail-queue {
+    grid-row: 5;
+    width: min(100%, 360px);
+    justify-self: center;
+    background: var(--color-bg-elevated);
+    color: var(--color-text);
+  }
+  .detail-queue summary {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+    min-height: 44px;
+    padding: 0 var(--space-2);
+    font-weight: 600;
+    cursor: pointer;
+    list-style: none;
+  }
+  .detail-queue summary::-webkit-details-marker { display: none; }
+  .detail-queue-count { margin-inline-start: auto; }
+  .detail-queue-list {
+    max-height: min(34dvh, 320px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    list-style: none;
+    margin: 0;
+    padding: 0;
+  }
+  .detail-queue-track {
+    width: 100%;
+    min-height: 52px;
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--space-3);
+    padding: var(--space-2);
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+  .detail-queue-track:is(:hover, :focus-visible) { background: var(--color-surface-hover); }
+  .detail-queue-cover { width: 36px; height: 36px; border-radius: 4px; }
+  .detail-queue-meta { display: grid; min-width: 0; }
+  .detail-queue-meta > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .detail-queue-meta > span, .detail-queue-count, .detail-queue-duration, .detail-queue-empty {
+    color: var(--color-text-muted);
+    font-size: var(--fs-detail-time);
+  }
+  .detail-queue-empty { margin: 0; padding: var(--space-2); }
 
   .detail-spectrum-ring {
     --ring-radius: clamp(70px, 38%, 100px);
