@@ -2780,15 +2780,7 @@ function startDetailQueueDrag(event: PointerEvent, from: number) {
 watch(showDetail, (open) => { if (!open) stopDetailQueueDrag?.(); });
 onUnmounted(() => stopDetailQueueDrag?.());
 
-const detailQueueRows = computed(() => {
-  if (repeatMode.value === 2) return [];
-  const occurrences = new Map<number, number>();
-  return displayedQueue.value.map((track, index) => {
-    const occurrence = occurrences.get(track.id) ?? 0;
-    occurrences.set(track.id, occurrence + 1);
-    return { track, index, key: `${track.id}:${occurrence}` };
-  }).slice(1);
-});
+const detailQueueRows = computed(() => repeatMode.value === 2 ? [] : displayedQueue.value.slice(1));
 
 function savePlaybackContext() {
   if (playbackRestoring.value || !remoteOutputPeer.value || !nativePlaybackSourceId.value || !nowPlaying.value || !libraryDataDir.value) return;
@@ -6204,24 +6196,26 @@ onUnmounted(() => {
                 </Transition>
                 <AppIcon name="dropdown" class="detail-queue-chevron" :size="18" />
               </summary>
-              <TransitionGroup v-if="detailQueueRows.length" tag="ol" name="queue-row" :css="!reducedMotion" :class="{ 'queue-reduced-motion': reducedMotion }" class="detail-queue-list" aria-label="Upcoming tracks" @scroll.passive="onDetailQueueScroll">
-                <li v-for="{ track, index, key } in detailQueueRows" :key="key" class="detail-queue-row" :data-queue-index="index"
-                  :class="{ 'queue-dragging': detailQueueDrag?.from === index, 'queue-drop-before': detailQueueDrag?.to === index && index < detailQueueDrag.from, 'queue-drop-after': detailQueueDrag?.to === index && index > detailQueueDrag.from }">
-                  <button type="button" class="detail-queue-track" @click="jumpToQueueItem(index)">
-                    <CoverImage class="detail-queue-cover" :src="coverUrl(track.cover_hash, 'small')" :placeholder="placeholderCoverColors(track.file_hash)" />
-                    <span class="detail-queue-meta">
-                      <strong>{{ track.title || track.path }}</strong>
-                      <span>{{ track.artist || 'Unknown artist' }}</span>
+              <ol v-if="detailQueueRows.length" class="detail-queue-list" :class="{ 'queue-reduced-motion': reducedMotion }" aria-label="Upcoming tracks" @scroll.passive="onDetailQueueScroll">
+                <li v-for="(track, offset) in detailQueueRows" :key="offset" class="detail-queue-row" :data-queue-index="offset + 1"
+                  :class="{ 'queue-dragging': detailQueueDrag?.from === offset + 1, 'queue-drop-before': detailQueueDrag?.to === offset + 1 && offset + 1 < detailQueueDrag.from, 'queue-drop-after': detailQueueDrag?.to === offset + 1 && offset + 1 > detailQueueDrag.from }">
+                  <button type="button" class="detail-queue-track" @click="jumpToQueueItem(offset + 1)">
+                    <span :key="track.id" class="detail-queue-track-content">
+                      <CoverImage class="detail-queue-cover" :src="coverUrl(track.cover_hash, 'small')" :placeholder="placeholderCoverColors(track.file_hash)" />
+                      <span class="detail-queue-meta">
+                        <strong>{{ track.title || track.path }}</strong>
+                        <span>{{ track.artist || 'Unknown artist' }}</span>
+                      </span>
+                      <span class="detail-queue-duration">{{ formatDuration(track.duration_secs) }}</span>
                     </span>
-                    <span class="detail-queue-duration">{{ formatDuration(track.duration_secs) }}</span>
                   </button>
                   <button type="button" class="detail-queue-grip" :aria-label="`Reorder ${track.title || track.path}`"
-                    @pointerdown="startDetailQueueDrag($event, index)" @contextmenu.stop.prevent
-                    @keydown.up.stop.prevent="moveDetailQueueItem(index, index - 1)" @keydown.down.stop.prevent="moveDetailQueueItem(index, index + 1)">
+                    @pointerdown="startDetailQueueDrag($event, offset + 1)" @contextmenu.stop.prevent
+                    @keydown.up.stop.prevent="moveDetailQueueItem(offset + 1, offset)" @keydown.down.stop.prevent="moveDetailQueueItem(offset + 1, offset + 2)">
                     <AppIcon name="reorder" :size="20" />
                   </button>
                 </li>
-              </TransitionGroup>
+              </ol>
               <p v-else-if="!displayedQueue.length" class="detail-queue-empty">Queue is empty</p>
             </details>
           </div>
@@ -7875,11 +7869,14 @@ section h2 { font-size: var(--fs-h2); font-weight: 800; margin-bottom: var(--spa
   .detail-queue-row.queue-dragging { opacity: .55; }
   .detail-queue-row.queue-drop-before { box-shadow: inset 0 2px var(--color-accent); }
   .detail-queue-row.queue-drop-after { box-shadow: inset 0 -2px var(--color-accent); }
-  .detail-queue-list:not(.queue-reduced-motion) .queue-row-move {
-    transition: transform 340ms cubic-bezier(.22, 1.55, .4, 1);
+  .detail-queue-list:not(.queue-reduced-motion) .detail-queue-track-content {
+    animation: queue-row-settle 240ms ease-out both;
   }
-  .queue-row-enter-active { transition: transform 340ms cubic-bezier(.22, 1.55, .4, 1), opacity 180ms ease-out; }
-  .queue-row-enter-from { transform: translateY(-14px) scale(.96); opacity: 0; }
+  @keyframes queue-row-settle {
+    0% { transform: translateY(5px); opacity: .8; }
+    65% { transform: translateY(-2px); }
+    100% { transform: translateY(0); opacity: 1; }
+  }
   .detail-queue-grip {
     display: grid;
     place-items: center;
@@ -7898,10 +7895,7 @@ section h2 { font-size: var(--fs-h2); font-weight: 800; margin-bottom: var(--spa
     flex: 1;
     min-width: 0;
     min-height: 52px;
-    display: grid;
-    grid-template-columns: 36px minmax(0, 1fr) auto;
-    align-items: center;
-    gap: var(--space-3);
+    overflow: hidden;
     padding: var(--space-2);
     border: 0;
     border-radius: 6px;
@@ -7910,6 +7904,12 @@ section h2 { font-size: var(--fs-h2); font-weight: 800; margin-bottom: var(--spa
     font: inherit;
     text-align: start;
     cursor: pointer;
+  }
+  .detail-queue-track-content {
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr) auto;
+    align-items: center;
+    gap: var(--space-3);
   }
   .detail-queue-track:is(:hover, :focus-visible) { background: var(--color-surface-hover); }
   .detail-queue-cover { width: 36px; height: 36px; border-radius: 4px; }
