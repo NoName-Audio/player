@@ -7874,6 +7874,7 @@ section h2 { font-size: var(--fs-h2); font-weight: 800; margin-bottom: var(--spa
   .detail-queue {
     display: block;
     min-width: 0;
+    margin-bottom: 0;
     border-top: 1px solid var(--color-border);
   }
   .detail-cover-wrap { max-height: min(28vh, 260px, 80vw); }
