@@ -28,6 +28,11 @@ function harness(kind, includeDuplicates = false) {
     Object.assign(state, { showDuplicateTracks: { value: includeDuplicates }, repeatMode: { value: 0 }, queueSource: { value: 'playlist' }, queueSourceIndex: { value: 0 }, isPlaying: { value: true }, duration: { value: 0 }, currentTime: { value: 0 } });
     for (const name of ['stopTicker', 'syncAndroid', 'restoreContentScroll', 'recordPlayIfTracked', 'startTicker', 'refreshPlaybackState', 'stopCurrentOutput']) state[name] = () => {};
     state.shouldSuppressTrackRowClick = () => false;
+    // The WebView queue is used when controlling a remote output.
+    state.remoteOutputPeer = { value: { name: 'speaker' } };
+    state.nativeQueue = { value: null };
+    state.applyingNativeQueue = false;
+    state.actOnNativeQueue = () => false;
     state.playTrackOnCurrentOutput = async track => played.push(track.id);
     state.invoke = async (command, args) => {
       assert.equal(command, { library: 'get_tracks_page', regular: 'get_playlist_tracks_page', smart: 'get_smart_playlist_tracks_page' }[kind]);

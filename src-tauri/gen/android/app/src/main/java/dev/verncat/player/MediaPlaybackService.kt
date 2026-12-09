@@ -15,6 +15,7 @@ import android.os.Build
 import android.os.IBinder
 import android.os.Handler
 import android.os.Looper
+import org.json.JSONObject
 
 class MediaPlaybackService : Service() {
 
@@ -28,12 +29,20 @@ class MediaPlaybackService : Service() {
     private var currentPositionMs = 0L
     private var currentDurationMs = 0L
     private var started = false
+    private var hasNativeQueue = false
+    private var hasNext = true
+    private var sourceId: String? = null
     private var taskRemoved = false
     private val main = Handler(Looper.getMainLooper())
     private val checkDetachedPlayback = object : Runnable {
         override fun run() {
-            if (!taskRemoved || !local || MainActivity.instance?.get() != null) return
-            if (canControlLocalPlayback()) main.postDelayed(this, 1000) else stopSelf()
+            if (!local) return
+            if (taskRemoved && MainActivity.instance?.get() == null && !canControlLocalPlayback()) {
+                stopSelf()
+                return
+            }
+            if (refreshLocalSnapshot()) publish()
+            main.postDelayed(this, 1000)
         }
     }
 
@@ -66,9 +75,9 @@ class MediaPlaybackService : Service() {
             setCallback(object : MediaSession.Callback() {
                 override fun onPlay()                = requestPlayback(true)
                 override fun onPause()               = requestPlayback(false)
-                override fun onSkipToNext()          = forward("next")
-                override fun onSkipToPrevious()      = forward("prev")
-                override fun onSeekTo(pos: Long)     = forward("seek:${pos / 1000}")
+                override fun onSkipToNext() = requestQueueAction(0, "next")
+                override fun onSkipToPrevious() = requestQueueAction(1, "prev")
+                override fun onSeekTo(pos: Long) = requestQueueAction(2, "seek:${pos / 1000}", pos)
             })
             isActive = true
         }
@@ -77,6 +86,44 @@ class MediaPlaybackService : Service() {
     private external fun setLocalPlaying(playing: Boolean): Int
     private external fun setLocalSessionActive(active: Boolean)
     private external fun canControlLocalPlayback(): Boolean
+    private external fun localSnapshot(): String?
+    private external fun controlLocalQueue(action: Int, positionMs: Long): Boolean
+
+    private fun refreshLocalSnapshot(): Boolean {
+        val snapshot = localSnapshot()?.let(::JSONObject) ?: return false
+        val playback = snapshot.getJSONObject("playback")
+        val track = snapshot.optJSONObject("track")
+        val id = playback.optString("source_id").takeUnless { playback.isNull("source_id") }
+        val queued = snapshot.optBoolean("hasQueue")
+        val next = snapshot.optBoolean("hasNext")
+        val playing = playback.getBoolean("playing")
+        val duration = (playback.getDouble("duration") * 1000).toLong().takeIf { it > 0 } ?: currentDurationMs
+        val changed = sourceId != id || hasNativeQueue != queued || hasNext != next || currentIsPlaying != playing || currentDurationMs != duration
+        sourceId = id
+        hasNativeQueue = queued
+        hasNext = next
+        currentIsPlaying = playing
+        currentPositionMs = (playback.getDouble("position") * 1000).toLong()
+        currentDurationMs = duration
+        if (track != null) {
+            currentTitle = if (track.isNull("title")) track.getString("path").substringAfterLast('/') else track.getString("title")
+            currentArtist = if (track.isNull("artist")) "Unknown artist" else track.getString("artist")
+        }
+        return changed
+    }
+
+    private fun publish() {
+        updateSession()
+        if (started) nm.notify(NOTIF_ID, buildNotification())
+    }
+
+    private fun requestQueueAction(action: Int, fallback: String, positionMs: Long = 0) {
+        if (local && controlLocalQueue(action, positionMs)) {
+            refreshLocalSnapshot()
+            publish()
+            forward("refresh")
+        } else forward(fallback)
+    }
 
     private fun requestPlayback(playing: Boolean, remoteAction: String = if (playing) "play" else "pause") {
         if (!local) {
@@ -88,8 +135,8 @@ class MediaPlaybackService : Service() {
             0 -> false
             else -> return
         }
-        updatePlaybackState()
-        if (started) nm.notify(NOTIF_ID, buildNotification())
+        refreshLocalSnapshot()
+        publish()
         forward("refresh")
     }
 
@@ -112,9 +159,13 @@ class MediaPlaybackService : Service() {
                 local = intent.getBooleanExtra(EXTRA_LOCAL, false)
                 currentPositionMs = intent.getLongExtra(EXTRA_POSITION, currentPositionMs)
                 currentDurationMs = intent.getLongExtra(EXTRA_DURATION, currentDurationMs)
+                if (local) refreshLocalSnapshot() else {
+                    hasNativeQueue = false
+                    hasNext = true
+                }
             }
-            ACTION_PREV  -> forward("prev")
-            ACTION_NEXT  -> forward("next")
+            ACTION_PREV  -> { requestQueueAction(1, "prev"); return START_NOT_STICKY }
+            ACTION_NEXT  -> { requestQueueAction(0, "next"); return START_NOT_STICKY }
             ACTION_TOGGLE, ACTION_PLAY, ACTION_PAUSE -> {
                 when (intent.action) {
                     ACTION_TOGGLE -> requestPlayback(!currentIsPlaying, "toggle")
@@ -137,6 +188,8 @@ class MediaPlaybackService : Service() {
             nm.notify(NOTIF_ID, notif)
         }
         setLocalSessionActive(local)
+        main.removeCallbacks(checkDetachedPlayback)
+        if (local) main.postDelayed(checkDetachedPlayback, 1000)
         return START_NOT_STICKY
     }
 
@@ -168,8 +221,8 @@ class MediaPlaybackService : Service() {
             PlaybackState.Builder()
                 .setActions(
                     PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or PlaybackState.ACTION_PLAY_PAUSE or
-                    PlaybackState.ACTION_SKIP_TO_NEXT or PlaybackState.ACTION_SKIP_TO_PREVIOUS or
-                    PlaybackState.ACTION_SEEK_TO
+                    (if (!hasNativeQueue || hasNext) PlaybackState.ACTION_SKIP_TO_NEXT else 0L) or
+                    PlaybackState.ACTION_SKIP_TO_PREVIOUS or PlaybackState.ACTION_SEEK_TO
                 )
                 .setState(state, currentPositionMs, if (currentIsPlaying) 1f else 0f)
                 .build()

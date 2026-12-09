@@ -10,7 +10,7 @@ new Function('exports', compile(readFileSync(new URL('../src/utils/playbackSessi
 new Function('exports', compile(readFileSync(new URL('../src/plugins/tracks.ts', import.meta.url), 'utf8')))(helpers);
 const app = readFileSync(new URL('../src/App.vue', import.meta.url), 'utf8').split('<script setup lang="ts">')[1].split('</script>')[0];
 const parsed = ts.createSourceFile('App.ts', app, ts.ScriptTarget.Latest, true);
-const functions = ['restorePlaybackSession', 'refreshPlaybackState', 'applyRemotePlaybackStatus', 'refillQueue', 'refillShuffleQueue', 'sourceList', 'queuedSourceHasMore'];
+const functions = ['restorePlaybackSession', 'applyNativeQueue', 'refreshPlaybackState', 'applyRemotePlaybackStatus', 'refillQueue', 'refillShuffleQueue', 'sourceList', 'queuedSourceHasMore'];
 const source = parsed.statements.filter(statement => ts.isFunctionDeclaration(statement) && functions.includes(statement.name?.text)).map(statement => statement.getText(parsed)).join('\n');
 assert.equal(functions.filter(name => source.includes(`function ${name}(`)).length, functions.length);
 
@@ -23,6 +23,7 @@ function harness({ cache = saved(), playing = true, sourceId = 'session-1', acti
   const values = ['libraryDataDir', 'nativePlaybackSourceId', 'volume', 'isPlaying', 'currentTime', 'duration', 'nowPlaying', 'queueSource', 'queueLibraryTracks', 'queuePlaylistTracks', 'queuePluginTracks', 'queue', 'queueSourceIndex', 'queuedPagedSource', 'isShuffled', 'repeatMode', 'recentTracks', 'smartPlaylists', 'nativeSampleRate', 'remoteOutputPeer', 'deviceMenuError', 'seekPreviewPos'];
   const state = Object.fromEntries(values.map(name => [name, { value: null }]));
   Object.assign(state, { nativeVideoAvailable: { value: false }, showDuplicateTracks: { value: true }, shuffleSeen: new Set(), reconcileProgress() {}, seekRequestSequence: 0, playbackStatusRequest: 0, appliedPlaybackStatusRequest: 0 });
+  Object.assign(state, { nativeQueue: { value: null }, applyingNativeQueue: false, ticker: null, stopTicker() {} });
   Object.assign(state, { playbackRestoring: { value: true }, playbackTransitionSequence: 0, playbackRestoreDisposed: false, ticks: 0, notifications: 0, errors: [], ...helpers });
   state.queue.value = []; state.smartPlaylists.value = []; state.remoteOutputPeer.value = null;
   state.sessionStorage = { getItem: () => cache ? JSON.stringify(cache) : null };
@@ -34,7 +35,7 @@ function harness({ cache = saved(), playing = true, sourceId = 'session-1', acti
   state.peerDeviceNames = { value: {} };
   state.lastRemoteBeatSeq = 0;
   const status = () => ({ source_id: sourceId, playing, finished: false, position: 42, duration: 200, source_sample_rate: 96000 });
-  const session = { library_dir: '/music', playback: status(), volume: 0.38,
+  const session = { library_dir: '/music', playback: status(), volume: 0.38, queue: null,
     source: sourceId ? { path: `/music/${active?.path}`, follow_growing: false, resource: null } : null,
     track: active, tracks: [track(900, true), track(901), track(902)] };
   state.invoke = async (command, args) => {
@@ -50,23 +51,21 @@ function harness({ cache = saved(), playing = true, sourceId = 'session-1', acti
   return { state, calls, session };
 }
 
-test('reload recovers a playing track outside the first library page, queue, likes, position and volume without replaying', async () => {
-  const { state, calls } = harness();
+test('reload renders the live native queue instead of reconstructing it from stale UI state', async () => {
+  const { state, calls, session } = harness();
+  session.queue = { track: track(999, true), upcoming: [track(902), track(901)], repeat: 1, shuffled: true, source: 'playlist' };
   await state.restorePlaybackSession();
-  assert.equal(state.nowPlaying.value.id, 900);
+  assert.equal(state.nowPlaying.value.id, 999);
   assert.equal(state.nowPlaying.value.is_liked, true);
   assert.equal(state.isPlaying.value, true);
   assert.equal(state.currentTime.value, 42);
   assert.equal(state.volume.value, 38);
   assert.equal(state.nativeSampleRate.value, 96000);
-  assert.deepEqual(Array.from(state.queue.value.slice(0, 2), track => track.id), [901, 902]);
-  assert.deepEqual(Array.from(state.queue.value.slice(2), track => track.id).sort(), [900, 901, 902]);
-  assert.equal(state.queuePlaylistTracks.value.length, 3);
-  assert.equal(state.queuePlaylistTracks.value[state.queueSourceIndex.value].id, state.queue.value.at(-1).id);
+  assert.deepEqual(Array.from(state.nativeQueue.value.upcoming, track => track.id), [902, 901]);
   assert.equal(state.repeatMode.value, 1);
   assert.equal(state.ticks, 1);
   assert.equal(state.playbackRestoring.value, false);
-  assert.deepEqual(calls.map(([command]) => command), ['playback_session', 'playback_status']);
+  assert.deepEqual(calls.map(([command]) => command), ['playback_session']);
   assert.equal(state.errors.length, 0);
 });
 

@@ -21,6 +21,7 @@ mod indexing_service;
 mod debug_sql;
 pub mod library;
 pub mod playback;
+mod playback_queue;
 mod video;
 pub mod plugin_sources;
 pub mod plugins;
@@ -367,6 +368,8 @@ pub fn run() {
             playback::playback_set_volume,
             playback::playback_spectrum,
             playback::playback_status,
+            playback_queue::playback_queue_start,
+            playback_queue::playback_queue_action,
             #[cfg(feature = "native-video")]
             video::native::native_video_frame,
             video::native_video_enabled,

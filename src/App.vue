@@ -468,6 +468,9 @@ const queuePluginTracks = ref<Track[]>([]);
 const queuedPagedSource = ref<QueuedPagedSource | null>(null);
 const queuedPageLoading = ref(false);
 const queue = ref<Track[]>([]);         // upcoming tracks (max 5 visible)
+interface NativeQueueView { track: Track | null; upcoming: Track[]; shuffled: boolean; repeat: number; source: QueueSource; }
+const nativeQueue = ref<NativeQueueView | null>(null);
+const displayedQueue = computed(() => remoteOutputPeer.value || !nativeQueue.value ? queue.value : nativeQueue.value.upcoming);
 const nowPlaying = ref<Track | null>(null);
 const trackWaveform = ref<number[] | null>(null);
 let waveformRequest = 0;
@@ -2291,7 +2294,7 @@ function refillQueue() {
 function syncAndroid() {
   const bridge = (window as any).AndroidBridge;
   if (!bridge) return;
-  if (nowPlaying.value) {
+  if (nowPlaying.value && (!nativeQueue.value || remoteOutputPeer.value || nativePlaybackSourceId.value)) {
     bridge.updatePlayback(
       currentTrack.value.title,
       currentTrack.value.artist,
@@ -2386,7 +2389,7 @@ async function toggleCardPlayback(src: QueueSource, index: number, trackId: numb
 }
 
 function isNextTrack(trackId: number) {
-  const nextTrackId = queue.value[0]?.id;
+  const nextTrackId = displayedQueue.value[0]?.id;
   return nextTrackId !== undefined && nextTrackId !== null && nextTrackId !== nowPlaying.value?.id && nextTrackId === trackId;
 }
 
@@ -2407,6 +2410,11 @@ async function playTrackFrom(src: QueueSource, index: number) {
   if (!list[index]) return;
   bumpPlaybackTransitionSequence();
   const contentScrollTop = contentRef.value?.scrollTop ?? null;
+  if (!remoteOutputPeer.value && list[index].id > 0 && !list[index].plugin_source) {
+    await startNativeQueue(src, list, index, isPlaying.value);
+    restoreContentScroll(contentScrollTop);
+    return;
+  }
   const wasPlaying = isPlaying.value;
   queueSource.value = src;
   const track = list[index];
@@ -2431,6 +2439,7 @@ async function playTrackFrom(src: QueueSource, index: number) {
 async function playNext() {
   if (playbackRestoring.value && playbackRestorePromise) await playbackRestorePromise;
   bumpPlaybackTransitionSequence();
+  if (await actOnNativeQueue({ kind: 'next', index: 0 })) return;
   if (!queue.value.length && queuedPageLoading.value) return;
   while (!queue.value.length && queuedSourceHasMore()) {
     const source = queuedPagedSource.value;
@@ -2464,6 +2473,7 @@ async function playNext() {
 async function playPrev() {
   if (playbackRestoring.value && playbackRestorePromise) await playbackRestorePromise;
   bumpPlaybackTransitionSequence();
+  if (await actOnNativeQueue({ kind: 'previous' })) return;
   if (currentTime.value > 3) {
     currentTime.value = 0;
     await seekCurrentOutput(0);
@@ -2488,6 +2498,11 @@ async function playPrev() {
 }
 
 function jumpToQueueItem(index: number) {
+  if (nativeQueue.value && !remoteOutputPeer.value) {
+    void actOnNativeQueue({ kind: 'next', index });
+    showQueueMenu.value = false;
+    return;
+  }
   // remove everything before that item, play it
   queue.value.splice(0, index);
   playNext();
@@ -2498,6 +2513,7 @@ interface PlaybackStatus { source_id?: string | null; video_available?: boolean;
 
 interface NativePlaybackSession {
   playback: PlaybackStatus;
+  queue: NativeQueueView | null;
   volume: number;
   library_dir: string;
   source: { path: string; follow_growing: boolean; resource: ResourceIdentity | null } | null;
@@ -2577,9 +2593,74 @@ const playbackRestoring = ref(true);
 let playbackRestorePromise: Promise<void> | null = null;
 let playbackRestoreDisposed = false;
 let playbackContextSaveTimer: ReturnType<typeof setTimeout> | undefined;
+let applyingNativeQueue = false;
+
+function nativeQueuePage(source: QueuedPagedSource | null) {
+  if (!source?.hasMore) return null;
+  switch (source.kind) {
+    case 'library': return { kind: source.kind, query: source.query };
+    case 'regular-playlist': return { kind: source.kind, playlistId: source.playlistId };
+    case 'smart-playlist': return { kind: source.kind, rulesJson: JSON.stringify(source.playlist.rules), matchMode: source.playlist.match };
+  }
+}
+
+async function startNativeQueue(source: QueueSource, tracks: Track[], index: number, autoplay: boolean, position = 0) {
+  remoteControlled.value = false;
+  // Keep the source descriptor for switching output, not as the local transport queue.
+  queueSource.value = source;
+  await invoke('playback_queue_start', { request: {
+    ids: tracks.map(track => track.id), index, autoplay, position,
+    source,
+    page: nativeQueuePage(queuedPagedSource.value),
+    includeDuplicates: queuedPagedSource.value?.includeDuplicates ?? showDuplicateTracks.value,
+    shuffled: isShuffled.value, repeat: repeatMode.value,
+    recordHistory: source !== 'recent' || !filterDuplicateTracks(recentTracks.value).length,
+  } });
+  await refreshNativeQueue();
+}
+
+type NativeQueueAction = { kind: 'next'; index: number } | { kind: 'previous' | 'restart' } | { kind: 'options'; shuffled: boolean; repeat: number };
+
+async function actOnNativeQueue(action: NativeQueueAction) {
+  if (remoteOutputPeer.value || !nativeQueue.value) return false;
+  const handled = await invoke<boolean>('playback_queue_action', { action });
+  if (handled) await refreshNativeQueue();
+  return handled;
+}
+
+function applyNativeQueue(session: NativePlaybackSession) {
+  nativeQueue.value = session.queue;
+  if (!session.queue) return false;
+  queueSource.value = session.queue.source;
+  applyingNativeQueue = true;
+  isShuffled.value = session.queue.shuffled;
+  repeatMode.value = session.queue.repeat;
+  applyingNativeQueue = false;
+  nowPlaying.value = session.queue.track;
+  nativePlaybackSourceId.value = session.playback.source_id ?? null;
+  nativeVideoAvailable.value = !!session.playback.video_available;
+  nativeSampleRate.value = session.playback.source_sample_rate ?? nativeSampleRate.value;
+  duration.value = Math.floor(session.playback.duration || session.queue.track?.duration_secs || 0);
+  isPlaying.value = session.playback.playing;
+  currentTime.value = Math.floor(session.playback.position);
+  reconcileProgress(session.playback.position, session.playback.playing);
+  if (isPlaying.value) { if (!ticker) startTicker(); } else stopTicker();
+  syncAndroid();
+  return true;
+}
+
+let nativeQueueSnapshotRequest = 0;
+async function refreshNativeQueue() {
+  if (remoteOutputPeer.value || remoteControlled.value) return;
+  const sequence = playbackTransitionSequence;
+  const request = ++nativeQueueSnapshotRequest;
+  const session = await invoke<NativePlaybackSession>('playback_session');
+  if (request !== nativeQueueSnapshotRequest || sequence !== playbackTransitionSequence || remoteOutputPeer.value || remoteControlled.value) return;
+  if (applyNativeQueue(session)) void loadRecent();
+}
 
 function savePlaybackContext() {
-  if (playbackRestoring.value || !nativePlaybackSourceId.value || !nowPlaying.value || !libraryDataDir.value) return;
+  if (playbackRestoring.value || !remoteOutputPeer.value || !nativePlaybackSourceId.value || !nowPlaying.value || !libraryDataDir.value) return;
   const source = sourceList(queueSource.value);
   // Preview playback is recovered from the native source; its temporary queue is not persisted.
   if (source.some(track => track.id <= 0) || source.length > 5000) return;
@@ -2597,7 +2678,10 @@ function savePlaybackContext() {
 }
 
 watch([isShuffled, repeatMode], () => {
-  if (!playbackRestoring.value) resetUpcomingQueue();
+  if (playbackRestoring.value || applyingNativeQueue) return;
+  if (nativeQueue.value && !remoteOutputPeer.value) {
+    void actOnNativeQueue({ kind: 'options', shuffled: isShuffled.value, repeat: repeatMode.value }).catch(console.error);
+  } else resetUpcomingQueue();
 }, { flush: 'sync' });
 
 watch([nowPlaying, nativePlaybackSourceId, queue, queueSource, queueSourceIndex, queuedPagedSource,
@@ -2636,6 +2720,7 @@ async function restorePlaybackSession() {
         } else { session.source = null; }
       } catch { deviceMenuError.value = 'Could not reconnect to the remote player. Using local output.'; }
     }
+    if (!remoteOutputPeer.value && applyNativeQueue(session)) return;
     if (!session.source || !session.playback.source_id) {
       isPlaying.value = false;
       currentTime.value = 0;
@@ -2900,6 +2985,7 @@ function stopTicker() {
 }
 
 async function handleFinishedPlayback(expectedSequence = playbackTransitionSequence) {
+  if (nativeQueue.value && !remoteOutputPeer.value) return;
   if (playbackRestoring.value || remoteControlled.value || seekPreviewPos.value !== null) return; // queue advancement is owned by the controlling device
   if (expectedSequence !== playbackTransitionSequence || handlingFinishedPlayback) return;
   handlingFinishedPlayback = true;
@@ -2919,7 +3005,7 @@ async function handleFinishedPlayback(expectedSequence = playbackTransitionSeque
   }
 }
 
-(window as any)._playbackFinished = () => handleFinishedPlayback(playbackTransitionSequence);
+// Non-queued previews still use playback-finished; native queues advance in Rust.
 
 function startTicker() {
   stopTicker();
@@ -2929,7 +3015,9 @@ function startTicker() {
       const transitionSequence = playbackTransitionSequence;
       const st = await refreshPlaybackState();
       // sync Android notification progress ~every 4 ticks (≈1 s)
-      if (++androidSyncCounter >= 4) { androidSyncCounter = 0; syncAndroid(); }
+      if (!nativeQueue.value || remoteOutputPeer.value) {
+        if (++androidSyncCounter >= 4) { androidSyncCounter = 0; syncAndroid(); }
+      }
       if (st.finished) {
         await handleFinishedPlayback(transitionSequence);
       }
@@ -2965,6 +3053,10 @@ async function togglePlay() {
       };
       await playTrackFrom('library', 0);
     }
+    return;
+  }
+  if (nativeQueue.value && !remoteOutputPeer.value && !nativePlaybackSourceId.value) {
+    await actOnNativeQueue({ kind: 'restart' });
     return;
   }
   if (isPlaying.value) {
@@ -3161,6 +3253,16 @@ async function applyLocalOutput(name: string | null, sampleRate: number | null, 
     await invoke('set_output_device', { name, sampleRate });
     selectedOutputDevice.value = name;
     if (previousRemotePeer && snapshot) {
+      const tracks = sourceList(queueSource.value);
+      const index = tracks.findIndex(track => track.id === snapshot.track?.id);
+      if (snapshot.track && snapshot.track.id > 0 && !snapshot.track.plugin_source) {
+        if (snapshot.playing) await invoke('remote_playback_pause', remotePeerArgs(previousRemotePeer));
+        remoteOutputPeer.value = null;
+        await startNativeQueue(queueSource.value, index < 0 ? [snapshot.track] : tracks, Math.max(0, index), snapshot.playing, snapshot.position);
+        await refreshOutputDevices();
+        if (!keepOpen) showDeviceMenu.value = false;
+        return;
+      }
       if (snapshot.track) await playTrackLocally(snapshot.track, false, snapshot.position);
       if (snapshot.playing) await invoke('remote_playback_pause', remotePeerArgs(previousRemotePeer));
       remoteOutputPeer.value = null;
@@ -3212,6 +3314,7 @@ async function pickRemoteDevice(peer: Peer) {
       }
     }
     remoteOutputPeer.value = peer;
+    resetUpcomingQueue();
     const st = await refreshPlaybackState();
     if (st.playing) startTicker(); else stopTicker();
     syncAndroid();
@@ -4074,6 +4177,7 @@ const pluginHost = createPluginHost({
     bumpPlaybackTransitionSequence();
     const track = pluginTrack(source.resource, source.sourceToken, plugin.generation);
     await playTrackLocally(track, true); nowPlaying.value = track; duration.value = track.duration_secs || 0; currentTime.value = 0;
+    nativeQueue.value = null;
     queueSource.value = 'plugin'; queuePluginTracks.value = [track]; queueSourceIndex.value = 0; queue.value = []; queuedPagedSource.value = null;
     resetUpcomingQueue();
     isPlaying.value = true; await refreshPlaybackState(); startTicker(); syncAndroid();
@@ -4271,6 +4375,7 @@ onMounted(() => {
   // Listen for app coming back to foreground (Android)
   listen('tauri://resumed', async () => {
     void loadAppData('resume');
+    if (nativeQueue.value && !remoteOutputPeer.value) await refreshNativeQueue();
     const transitionSequence = playbackTransitionSequence;
     const st = await refreshPlaybackState();
     if (st.finished) {
@@ -4281,6 +4386,8 @@ onMounted(() => {
       startTicker();
     }
   });
+
+  listen('playback-queue-changed', () => void refreshNativeQueue().catch(console.error));
 
   // Rust emits this when decode thread reaches EOF — works even when JS timers are throttled (Android background)
   listen('playback-finished', async () => {
@@ -5785,7 +5892,7 @@ onUnmounted(() => {
       :waveform="trackWaveform"
       :seeking="mobileSeekActive"
       :queue-source="queueSource"
-      :queue="queue"
+      :queue="displayedQueue"
       :output-devices="outputDevices"
       :remote-output-peer="remoteOutputPeer"
       :current-device="currentDevice"

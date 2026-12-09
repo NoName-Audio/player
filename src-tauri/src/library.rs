@@ -4044,7 +4044,12 @@ fn nearest_existing_share_target(path: &Path) -> Option<PathBuf> {
 
 #[tauri::command]
 pub fn record_play(id: i64, state: tauri::State<'_, LibraryState>) -> Result<(), String> {
-    let conn = state.conn.lock().unwrap();
+    state.record_track_play(id)
+}
+
+impl LibraryState {
+pub(crate) fn record_track_play(&self, id: i64) -> Result<(), String> {
+    let conn = self.conn.lock().unwrap();
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -4061,6 +4066,7 @@ pub fn record_play(id: i64, state: tauri::State<'_, LibraryState>) -> Result<(),
         )
         .map_err(|e| e.to_string())?;
     Ok(())
+}
 }
 
 #[tauri::command]

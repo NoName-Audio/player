@@ -11,7 +11,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use tauri::Emitter;
 
 use symphonia::core::audio::{AudioBufferRef, Signal};
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_OPUS};
@@ -278,6 +277,7 @@ impl RingBuf {
 
 pub struct PlaybackState {
     inner: Arc<Shared>,
+    pub(crate) queue: Mutex<Option<crate::playback_queue::Queue>>,
 }
 
 #[cfg(target_os = "android")]
@@ -348,6 +348,44 @@ pub extern "system" fn Java_dev_verncat_player_MediaPlaybackService_setLocalPlay
             |play| if play { engine.resume() } else { engine.pause() },
         )
     }).unwrap_or(-1)
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+extern "system" fn Java_dev_verncat_player_MediaPlaybackService_localSnapshot(
+    env: jni::JNIEnv,
+    _service: jni::objects::JObject,
+) -> jni::sys::jstring {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let app = media_service_app()?;
+        let snapshot = crate::playback_queue::media_snapshot(&app);
+        Some(env.new_string(serde_json::to_string(&snapshot).ok()?).ok()?.into_raw())
+    })).ok().flatten().unwrap_or(std::ptr::null_mut())
+}
+
+#[cfg(target_os = "android")]
+#[no_mangle]
+extern "system" fn Java_dev_verncat_player_MediaPlaybackService_controlLocalQueue(
+    _env: jni::JNIEnv,
+    _service: jni::objects::JObject,
+    action: jni::sys::jint,
+    position_ms: jni::sys::jlong,
+) -> jni::sys::jboolean {
+    use tauri::Manager;
+    use crate::playback_queue::{transport, QueueAction};
+    u8::from(std::panic::catch_unwind(|| {
+        let Some(app) = media_service_app() else { return false; };
+        match action {
+            0 => transport(&app, QueueAction::Next { index: 0 }, None).unwrap_or(false),
+            1 => transport(&app, QueueAction::Previous, None).unwrap_or(false),
+            2 => {
+                let engine = app.state::<PlaybackState>();
+                if !engine.has_local_source() { return false; }
+                playback_seek(position_ms as f64 / 1000.0, engine).is_ok()
+            }
+            _ => false,
+        }
+    }).unwrap_or(false))
 }
 
 #[cfg(test)]
@@ -506,7 +544,11 @@ impl PlaybackState {
 
     #[cfg(target_os = "android")]
     pub(crate) fn has_background_session(&self) -> bool {
-        LOCAL_SERVICE_ACTIVE.load(Ordering::Acquire) && self.has_local_source()
+        if !LOCAL_SERVICE_ACTIVE.load(Ordering::Acquire) { return false; }
+        let queue = self.queue.lock().unwrap();
+        self.has_local_source() || (!self.is_stopped() && queue.as_ref().is_some_and(|queue| {
+            queue.source_id == self.source_generation() && queue.has_next()
+        }))
     }
 
     #[cfg(target_os = "android")]
@@ -516,6 +558,7 @@ impl PlaybackState {
 
     pub fn new(app_handle: tauri::AppHandle) -> Self {
         Self {
+            queue: Mutex::new(None),
             inner: Arc::new(Shared {
                 decoder: Mutex::new(None),
                 source_id: AtomicU64::new(
@@ -591,7 +634,25 @@ impl PlaybackState {
         self.play_source(source)
     }
 
-    fn play_source(&self, mut source: DecodeSource) -> Result<(), String> {
+    pub(crate) fn source_generation(&self) -> u64 {
+        self.inner.source_id.load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn play_queued_track(&self, id: i64, source: crate::library::TrackSource, gain: f32, autoplay: bool, position: f64) -> Result<u64, String> {
+        let mut source = DecodeSource::from_track_source(source);
+        source.track_id = Some(id);
+        source.gain = gain;
+        self.start_source(source, autoplay, position)
+    }
+
+    fn play_source(&self, source: DecodeSource) -> Result<(), String> {
+        let mut queue = self.queue.lock().unwrap();
+        let result = self.start_source(source, true, 0.0).map(|_| ());
+        if result.is_ok() { *queue = None; }
+        result
+    }
+
+    fn start_source(&self, mut source: DecodeSource, autoplay: bool, position: f64) -> Result<u64, String> {
         source.has_video = !source.is_segment && !source.follow_growing && crate::video::has_video(&source.path);
         let mut decoder = self.inner.decoder.lock().unwrap();
         self.stop_decoder(&mut decoder);
@@ -599,11 +660,11 @@ impl PlaybackState {
         // Reset state
         self.inner.stop.store(false, Ordering::SeqCst);
         self.inner.finished.store(false, Ordering::SeqCst);
-        self.inner.playing.store(true, Ordering::SeqCst);
+        self.inner.playing.store(autoplay, Ordering::SeqCst);
         self.inner
             .follow_growing
             .store(source.follow_growing, Ordering::SeqCst);
-        self.inner.position_ms.store(0, Ordering::SeqCst);
+        self.inner.position_ms.store((position * 1000.0) as u64, Ordering::SeqCst);
         if let Some(duration_secs) = source.duration_secs {
             self.inner
                 .duration_ms
@@ -628,12 +689,12 @@ impl PlaybackState {
 
         let shared = Arc::clone(&self.inner);
         *decoder = Some(thread::spawn(move || {
-            if let Err(e) = decode_thread(shared, source) {
+            if let Err(e) = decode_thread_seek(shared, source, position) {
                 eprintln!("[playback] decode error: {e}");
             }
         }));
 
-        Ok(())
+        Ok(self.source_generation())
     }
 
     pub fn pause(&self) {
@@ -813,26 +874,9 @@ impl PlaybackState {
 
 // ── Decode thread ─────────────────────────────────────────────────────────────
 
-fn decode_thread(shared: Arc<Shared>, source: DecodeSource) -> Result<(), String> {
-    decode_thread_seek(shared, source, 0.0)
-}
 
 fn notify_playback_finished(shared: &Shared) {
-    #[cfg(target_os = "android")]
-    {
-        use tauri::Manager;
-
-        if let Some(window) = shared.app_handle.get_webview_window("main") {
-            if window
-                .eval("window._playbackFinished && window._playbackFinished()")
-                .is_ok()
-            {
-                return;
-            }
-        }
-    }
-
-    let _ = shared.app_handle.emit("playback-finished", ());
+    crate::playback_queue::finished(shared.app_handle.clone(), shared.source_id.load(Ordering::SeqCst));
 }
 
 fn finish_playback(shared: &Shared) {
@@ -1443,6 +1487,7 @@ pub fn playback_stop(state: tauri::State<'_, PlaybackState>) {
 
 #[tauri::command]
 pub fn playback_seek(position: f64, state: tauri::State<'_, PlaybackState>) -> Result<(), String> {
+    let _queue = state.queue.lock().unwrap();
     if !position.is_finite() || position < 0.0 {
         return Err("Invalid seek position".into());
     }
@@ -1481,28 +1526,32 @@ pub struct PlaybackStatus {
 
 #[tauri::command]
 pub fn playback_status(state: tauri::State<'_, PlaybackState>) -> PlaybackStatus {
-    let id = state.inner.source_id.load(Ordering::SeqCst).to_string();
+    state.status()
+}
+
+impl PlaybackState {
+pub(crate) fn status(&self) -> PlaybackStatus {
+    let id = self.source_generation().to_string();
+    let stopped = self.is_stopped();
     PlaybackStatus {
-        source_id: if state.is_stopped() || state.current_file_path().is_none() {
-            None
-        } else {
-            Some(id.clone())
-        },
-        video_available: state.video_path(&id).is_some(),
-        playing: state.is_playing(),
-        finished: state.is_finished(),
-        position: state.position_secs(),
-        duration: state.duration_secs(),
-        source_sample_rate: match state.inner.source_sample_rate.load(Ordering::Relaxed) {
+        video_available: self.video_path(&id).is_some(),
+        source_id: (!stopped && self.inner.current_source.lock().unwrap().is_some()).then_some(id),
+        playing: self.is_playing(),
+        finished: !stopped && self.is_finished(),
+        position: self.position_secs(),
+        duration: self.duration_secs(),
+        source_sample_rate: match self.inner.source_sample_rate.load(Ordering::Relaxed) {
             0 => None,
             sample_rate => Some(sample_rate as u32),
         },
     }
 }
+}
 
 #[derive(serde::Serialize)]
 pub struct PlaybackSession {
     playback: PlaybackStatus,
+    queue: Option<crate::playback_queue::QueueView>,
     volume: f32,
     library_dir: String,
     source: Option<DecodeSource>,
@@ -1520,6 +1569,8 @@ pub fn playback_session(
     if ids.len() > 5000 {
         return Err("Playback queue is too large to restore.".into());
     }
+    let queued = state.queue.lock().map_err(|e| e.to_string())?;
+    let queue = crate::playback_queue::snapshot(queued.as_ref(), &state, &library);
     let source = if state.is_stopped() {
         None
     } else {
@@ -1562,7 +1613,8 @@ pub fn playback_session(
         .collect();
     drop(conn);
     Ok(PlaybackSession {
-        playback: playback_status(state.clone()),
+        playback: state.status(),
+        queue,
         volume: state.volume(),
         library_dir: library.data_dir().to_string_lossy().into_owned(),
         source,
