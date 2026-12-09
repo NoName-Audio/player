@@ -2715,7 +2715,8 @@ function startDetailQueueDrag(event: PointerEvent, from: number) {
   if (!event.isPrimary || event.button !== 0 || displayedQueue.value.length < 2) return;
   const handle = event.currentTarget as HTMLButtonElement;
   const list = handle.closest('.detail-queue-list') as HTMLElement | null;
-  if (!list) return;
+  const firstRow = list?.previousElementSibling;
+  if (!list || !firstRow) return;
   stopDetailQueueDrag?.();
   const pointer = event.pointerId;
   const origin = displayedQueue.value.map(track => track.id);
@@ -2731,10 +2732,10 @@ function startDetailQueueDrag(event: PointerEvent, from: number) {
     const bounds = list!.getBoundingClientRect();
     const hit = document.elementFromPoint(bounds.left + bounds.width / 2, Math.max(bounds.top + 1, Math.min(y, bounds.bottom - 1)));
     const row = hit?.closest<HTMLElement>('[data-queue-index]');
-    if (row && row.parentElement === list) {
-      const index = Number(row.dataset.queueIndex);
-      if (index !== to) detailQueueDrag.value = { from, to: to = index };
-    }
+    const first = firstRow!.getBoundingClientRect();
+    const index = y >= first.top && y < first.bottom ? 0
+      : row?.parentElement === list ? Number(row.dataset.queueIndex) : to;
+    if (index !== to) detailQueueDrag.value = { from, to: to = index };
   }
   function scroll() {
     const bounds = list!.getBoundingClientRect();
@@ -6180,7 +6181,7 @@ onUnmounted(() => {
               </button>
             </div>
             <details class="detail-queue" @toggle="onDetailQueueToggle">
-              <summary :class="{ 'has-next': displayedQueue.length }">
+              <summary :class="{ 'has-next': displayedQueue.length, 'queue-drop-before': detailQueueDrag?.to === 0 }">
                 <CoverImage v-if="displayedQueue[0]" class="detail-queue-cover detail-queue-preview" :src="coverUrl(displayedQueue[0].cover_hash, 'small')" :placeholder="placeholderCoverColors(displayedQueue[0].file_hash)" />
                 <AppIcon v-else name="queue" :size="20" />
                 <span class="detail-queue-meta">
@@ -6189,10 +6190,10 @@ onUnmounted(() => {
                 </span>
                 <AppIcon name="dropdown" class="detail-queue-chevron" :size="18" />
               </summary>
-              <ol v-if="displayedQueue.length" class="detail-queue-list" aria-label="Upcoming tracks" @scroll.passive="onDetailQueueScroll">
-                <li v-for="(track, index) in repeatMode === 2 ? displayedQueue.slice(0, 1) : displayedQueue" :key="index" class="detail-queue-row" :data-queue-index="index"
-                  :class="{ 'queue-dragging': detailQueueDrag?.from === index, 'queue-drop-before': detailQueueDrag?.to === index && index < detailQueueDrag.from, 'queue-drop-after': detailQueueDrag?.to === index && index > detailQueueDrag.from }">
-                  <button type="button" class="detail-queue-track" @click="jumpToQueueItem(index)">
+              <ol v-if="repeatMode !== 2 && displayedQueue.length > 1" class="detail-queue-list" aria-label="Upcoming tracks" @scroll.passive="onDetailQueueScroll">
+                <li v-for="(track, offset) in displayedQueue.slice(1)" :key="offset" class="detail-queue-row" :data-queue-index="offset + 1"
+                  :class="{ 'queue-dragging': detailQueueDrag?.from === offset + 1, 'queue-drop-before': detailQueueDrag?.to === offset + 1 && offset + 1 < detailQueueDrag.from, 'queue-drop-after': detailQueueDrag?.to === offset + 1 && offset + 1 > detailQueueDrag.from }">
+                  <button type="button" class="detail-queue-track" @click="jumpToQueueItem(offset + 1)">
                     <CoverImage class="detail-queue-cover" :src="coverUrl(track.cover_hash, 'small')" :placeholder="placeholderCoverColors(track.file_hash)" />
                     <span class="detail-queue-meta">
                       <strong>{{ track.title || track.path }}</strong>
@@ -6200,14 +6201,14 @@ onUnmounted(() => {
                     </span>
                     <span class="detail-queue-duration">{{ formatDuration(track.duration_secs) }}</span>
                   </button>
-                  <button v-if="repeatMode !== 2" type="button" class="detail-queue-grip" :disabled="displayedQueue.length < 2" :aria-label="`Reorder ${track.title || track.path}`"
-                    @pointerdown="startDetailQueueDrag($event, index)" @contextmenu.stop.prevent
-                    @keydown.up.stop.prevent="moveDetailQueueItem(index, index - 1)" @keydown.down.stop.prevent="moveDetailQueueItem(index, index + 1)">
+                  <button type="button" class="detail-queue-grip" :aria-label="`Reorder ${track.title || track.path}`"
+                    @pointerdown="startDetailQueueDrag($event, offset + 1)" @contextmenu.stop.prevent
+                    @keydown.up.stop.prevent="moveDetailQueueItem(offset + 1, offset)" @keydown.down.stop.prevent="moveDetailQueueItem(offset + 1, offset + 2)">
                     <AppIcon name="reorder" :size="20" />
                   </button>
                 </li>
               </ol>
-              <p v-else class="detail-queue-empty">Queue is empty</p>
+              <p v-else-if="!displayedQueue.length" class="detail-queue-empty">Queue is empty</p>
             </details>
           </div>
       </div>
@@ -7822,6 +7823,7 @@ section h2 { font-size: var(--fs-h2); font-weight: 800; margin-bottom: var(--spa
   }
   .detail-sheet:has(.detail-queue[open]) .detail-cover-wrap { display: none; }
   .detail-queue[open] .detail-queue-chevron { transform: rotate(180deg); }
+  .detail-queue summary.queue-drop-before { box-shadow: inset 0 2px var(--color-accent); }
   .detail-sheet.has-video:has(.detail-queue[open]) { touch-action: auto; }
   .has-video .detail-queue {
     grid-row: 5;
