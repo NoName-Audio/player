@@ -2470,12 +2470,12 @@ async function playNext() {
   syncAndroid();
 }
 
-/** Go to previous track (restart current if >3s in, else go back in source) */
+/** Restart the current track in repeat-one or after 3s; otherwise go back. */
 async function playPrev() {
   if (playbackRestoring.value && playbackRestorePromise) await playbackRestorePromise;
   bumpPlaybackTransitionSequence();
   if (await actOnNativeQueue({ kind: 'previous' })) return;
-  if (currentTime.value > 3) {
+  if (nowPlaying.value && (repeatMode.value === 2 || currentTime.value > 3)) {
     currentTime.value = 0;
     await seekCurrentOutput(0);
     return;

@@ -204,6 +204,7 @@ does not open a permission prompt from the background.
 - The first launch after installing or upgrading creates the **New Tracks** flexible playlist and pins it to Home. It sorts by date added, newest first. The playlist is not recreated if deleted or pinned again if unpinned.
 - On Android, the in-memory local library queue continues after Player is swiped out of Recents, even with the screen locked. The media controls can pause, resume, skip, and seek; reopening Player shows the live track and queue. Playback does not survive a force stop or process kill.
 - Now-playing view with a Three.js/WebGL album card. On Android, system Back closes this view before going back to the previous page.
+- With repeat-one enabled, Previous restarts the current track even in its first three seconds.
 - Dark and light themes (or following the system) with a choice of accent color and header gradient.
 - Settings page for library tools, audio output, device identity and sync, Soulseek, and appearance (theme, accent color, gradient, tint, reduced motion).
 - The cache manager shows how much cached data belongs to each player subsystem and plugin. Each bar shows a share of the total cache, not a share of disk capacity. Refresh to recalculate without modifying any files.

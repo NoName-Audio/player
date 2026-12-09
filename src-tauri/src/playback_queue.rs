@@ -226,10 +226,11 @@ pub(crate) fn transport(app: &tauri::AppHandle, action: QueueAction, finished: O
             None
         }
         QueueAction::Restart => Some(queue.current),
-        QueueAction::Previous if engine.position_secs() > 3.0 && !engine.is_stopped() => {
+        QueueAction::Previous if !engine.is_stopped() && (queue.repeat == 2 || engine.position_secs() > 3.0) => {
             engine.seek(0.0);
             None
         }
+        QueueAction::Previous if queue.repeat == 2 => Some(queue.current),
         QueueAction::Previous => {
             let target = queue.history.pop().or_else(|| queue.current.checked_sub(1)).unwrap_or(queue.current);
             queue.upcoming.clear();
