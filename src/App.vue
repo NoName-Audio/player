@@ -59,7 +59,7 @@ import AlbumView from "./components/AlbumView.vue";
 import TrackRow from "./components/TrackRow.vue";
 import CoverImage from "./components/CoverImage.vue";
 import { provideTrackActions } from "./composables/useTrackActions";
-import { useHistoryNavigation } from "./composables/useHistoryNavigation";
+import { useHistoryNavigation, useTransientHistoryEntry } from "./composables/useHistoryNavigation";
 import { artistLabel, hasArtistPage } from "./utils/artists";
 import { countAlbumTracks } from "./api";
 import { coverUrl, placeholderCoverColors } from "./utils/covers";
@@ -1851,6 +1851,7 @@ function spectrumBarStyle(segment: (typeof spectrumSegments)[number]) {
 const mobileSeekActive = ref(false);
 const seekPreviewPos = ref<number | null>(null);
 const showDetail = ref(false);
+useTransientHistoryEntry(() => showDetail.value && !!nowPlaying.value, () => { showDetail.value = false; });
 function openPlayerArtist(name: string) {
   showDetail.value = false;
   showQueueMenu.value = false;

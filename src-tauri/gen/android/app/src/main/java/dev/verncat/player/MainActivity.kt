@@ -13,6 +13,7 @@ import android.provider.Settings
 import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
 import android.webkit.WebView
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.FileProvider
@@ -202,6 +203,18 @@ class MainActivity : TauriActivity() {
         }
 
         super.onCreate(savedInstanceState)
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                val webView = webViewRef?.get()
+                if (webView?.canGoBack() == true) {
+                    // Walk exactly one entry, including transient overlays, on every WebView version.
+                    webView.evaluateJavascript("history.back()", null)
+                } else {
+                    isEnabled = false
+                    try { onBackPressedDispatcher.onBackPressed() } finally { isEnabled = true }
+                }
+            }
+        })
         // Older WebViews don't expose Android navigation bars through CSS safe-area insets.
         // Keep the WebView viewport above the bar even when drawing edge-to-edge.
         ViewCompat.setOnApplyWindowInsetsListener(findViewById(android.R.id.content)) { content, insets ->
