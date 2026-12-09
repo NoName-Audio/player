@@ -2692,8 +2692,9 @@ function onDetailQueueScroll(event: Event) {
   if (list.scrollHeight - list.scrollTop - list.clientHeight < 120) void extendDetailQueue();
 }
 
-const detailQueueDrag = shallowRef<{ from: number; to: number } | null>(null);
+const detailQueueDrag = shallowRef<{ from: number; to: number; track: Track; x: number; y: number } | null>(null);
 let stopDetailQueueDrag: (() => void) | undefined;
+let suppressDetailQueueToggle = false;
 
 async function moveDetailQueueItem(from: number, to: number, sourceId = nativePlaybackSourceId.value) {
   if (from === to || repeatMode.value === 2 || !displayedQueue.value[to]) return;
@@ -2712,21 +2713,26 @@ async function moveDetailQueueItem(from: number, to: number, sourceId = nativePl
 }
 
 function startDetailQueueDrag(event: PointerEvent, from: number) {
-  if (!event.isPrimary || event.button !== 0 || displayedQueue.value.length < 2) return;
-  const handle = event.currentTarget as HTMLButtonElement;
-  const list = handle.closest('.detail-queue-list') as HTMLElement | null;
-  const firstRow = list?.previousElementSibling;
-  if (!list || !firstRow) return;
+  const track = displayedQueue.value[from];
+  if (!event.isPrimary || event.button !== 0 || !track || displayedQueue.value.length < 2) return;
+  const handle = event.currentTarget as HTMLElement;
+  const details = handle.closest('details');
+  const list = details?.querySelector<HTMLElement>('.detail-queue-list');
+  const firstRow = details?.querySelector('summary');
+  if (!details?.open || !list || !firstRow) return;
   stopDetailQueueDrag?.();
   const pointer = event.pointerId;
   const origin = displayedQueue.value.map(track => track.id);
   const sourceId = nativePlaybackSourceId.value;
   const output = remoteOutputPeer.value;
-  let y = event.clientY;
+  const startX = event.clientX;
+  const startY = event.clientY;
+  let x = startX;
+  let y = startY;
+  let dragging = false;
   let to = from;
   let frame = 0;
   handle.setPointerCapture(pointer);
-  detailQueueDrag.value = { from, to };
 
   function locate() {
     const bounds = list!.getBoundingClientRect();
@@ -2734,8 +2740,12 @@ function startDetailQueueDrag(event: PointerEvent, from: number) {
     const row = hit?.closest<HTMLElement>('[data-queue-index]');
     const first = firstRow!.getBoundingClientRect();
     const index = y >= first.top && y < first.bottom ? 0
-      : row?.parentElement === list ? Number(row.dataset.queueIndex) : to;
-    if (index !== to) detailQueueDrag.value = { from, to: to = index };
+      : row && row.parentElement === list ? Number(row.dataset.queueIndex) : to;
+    to = index;
+    const preview = detailQueueDrag.value;
+    if (!preview || preview.to !== to || preview.x !== x || preview.y !== y) {
+      detailQueueDrag.value = { from, to, track, x, y };
+    }
   }
   function scroll() {
     const bounds = list!.getBoundingClientRect();
@@ -2749,14 +2759,21 @@ function startDetailQueueDrag(event: PointerEvent, from: number) {
   }
   function move(e: PointerEvent) {
     if (e.pointerId !== pointer) return;
+    x = e.clientX;
     y = e.clientY;
+    if (!dragging) {
+      if (Math.hypot(x - startX, y - startY) < 6) return;
+      dragging = true;
+      if (from === 0) suppressDetailQueueToggle = true;
+      frame = requestAnimationFrame(scroll);
+    }
     locate();
   }
   function end(e: PointerEvent) {
     if (e.pointerId !== pointer) return;
     if (e.type === 'pointerup') move(e);
     cleanup();
-    if (e.type === 'pointerup' && sourceId === nativePlaybackSourceId.value && output === remoteOutputPeer.value
+    if (dragging && e.type === 'pointerup' && sourceId === nativePlaybackSourceId.value && output === remoteOutputPeer.value
         && origin.every((id, i) => displayedQueue.value[i]?.id === id)) void moveDetailQueueItem(from, to, sourceId);
   }
   function cleanup() {
@@ -2774,7 +2791,6 @@ function startDetailQueueDrag(event: PointerEvent, from: number) {
   handle.addEventListener('pointerup', end);
   handle.addEventListener('pointercancel', end);
   handle.addEventListener('lostpointercapture', end);
-  frame = requestAnimationFrame(scroll);
 }
 
 watch(showDetail, (open) => { if (!open) stopDetailQueueDrag?.(); });
@@ -6183,7 +6199,9 @@ onUnmounted(() => {
               </button>
             </div>
             <details class="detail-queue" @toggle="onDetailQueueToggle">
-              <summary :class="{ 'has-next': displayedQueue.length, 'queue-drop-before': detailQueueDrag?.to === 0 }">
+              <summary :class="{ 'has-next': displayedQueue.length, 'queue-drop-before': detailQueueDrag?.to === 0 && detailQueueDrag.from !== 0 }"
+                @pointerdown.capture="suppressDetailQueueToggle = false"
+                @click="(event) => { if (suppressDetailQueueToggle && event.detail) event.preventDefault(); suppressDetailQueueToggle = false; }">
                 <Transition :css="!reducedMotion" name="queue-next" mode="out-in">
                   <span :key="displayedQueue[0]?.id ?? 'empty'" class="detail-queue-summary-content">
                     <CoverImage v-if="displayedQueue[0]" class="detail-queue-cover detail-queue-preview" :src="coverUrl(displayedQueue[0].cover_hash, 'small')" :placeholder="placeholderCoverColors(displayedQueue[0].file_hash)" />
@@ -6194,7 +6212,9 @@ onUnmounted(() => {
                     </span>
                   </span>
                 </Transition>
-                <AppIcon name="dropdown" class="detail-queue-chevron" :size="18" />
+                <span class="detail-queue-arrow" :class="{ 'can-drag': detailQueueRows.length }" @pointerdown="startDetailQueueDrag($event, 0)" @contextmenu.stop.prevent>
+                  <AppIcon name="dropdown" class="detail-queue-chevron" :size="18" />
+                </span>
               </summary>
               <ol v-if="detailQueueRows.length" class="detail-queue-list" :class="{ 'queue-reduced-motion': reducedMotion }" aria-label="Upcoming tracks" @scroll.passive="onDetailQueueScroll">
                 <li v-for="(track, offset) in detailQueueRows" :key="offset" class="detail-queue-row" :data-queue-index="offset + 1"
@@ -6218,6 +6238,16 @@ onUnmounted(() => {
               </ol>
               <p v-else-if="!displayedQueue.length" class="detail-queue-empty">Queue is empty</p>
             </details>
+            <Teleport to="body">
+              <div v-if="detailQueueDrag" class="detail-queue-drag-preview" aria-hidden="true"
+                :style="{ transform: `translate3d(${detailQueueDrag.x}px, ${detailQueueDrag.y}px, 0) translate(-100%, -115%)` }">
+                <CoverImage class="detail-queue-cover" :src="coverUrl(detailQueueDrag.track.cover_hash, 'small')" :placeholder="placeholderCoverColors(detailQueueDrag.track.file_hash)" />
+                <span class="detail-queue-meta">
+                  <strong>{{ detailQueueDrag.track.title || detailQueueDrag.track.path }}</strong>
+                  <span>{{ detailQueueDrag.track.artist || 'Unknown artist' }}</span>
+                </span>
+              </div>
+            </Teleport>
           </div>
       </div>
     </Transition>
@@ -7855,7 +7885,25 @@ section h2 { font-size: var(--fs-h2); font-weight: 800; margin-bottom: var(--spa
   .queue-next-enter-active { transition: transform 280ms cubic-bezier(.2, 1.65, .4, 1), opacity 160ms ease-out; }
   .queue-next-enter-from { transform: translateY(10px) scale(.96); opacity: 0; }
   .detail-queue summary::-webkit-details-marker { display: none; }
-  .detail-queue-chevron { margin-inline-start: auto; flex-shrink: 0; }
+  .detail-queue-arrow { display: grid; place-items: center; flex: 0 0 44px; height: 44px; }
+  .detail-queue[open] .detail-queue-arrow.can-drag { touch-action: none; user-select: none; cursor: grab; }
+  .detail-queue-drag-preview {
+    position: fixed;
+    inset: 0 auto auto 0;
+    z-index: 450;
+    pointer-events: none;
+    display: grid;
+    grid-template-columns: 36px minmax(0, 1fr);
+    align-items: center;
+    gap: var(--space-3);
+    width: min(230px, 60vw);
+    padding: var(--space-2);
+    border: 1px solid var(--color-accent);
+    border-radius: 8px;
+    background: var(--color-bg-elevated);
+    color: var(--color-text);
+    box-shadow: 0 6px 20px var(--color-shadow);
+  }
   .detail-queue-preview { flex-shrink: 0; }
   .detail-queue-list {
     max-height: min(34dvh, 320px);

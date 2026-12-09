@@ -204,7 +204,7 @@ does not open a permission prompt from the background.
 - The first launch after installing or upgrading creates the **New Tracks** flexible playlist and pins it to Home. It sorts by date added, newest first. The playlist is not recreated if deleted or pinned again if unpinned.
 - On Android, the in-memory local library queue continues after Player is swiped out of Recents, even with the screen locked. The media controls can pause, resume, skip, and seek; reopening Player shows the live track and queue. Playback does not survive a force stop or process kill.
 - Now-playing view with a Three.js/WebGL album card. On mobile, tap the Up next row below the controls to expand the scrollable queue and select an upcoming track. On Android, system Back closes Now Playing before going back to the previous page.
-- Drag the handle on the right of a track in the expanded mobile queue to change playback order without editing the saved playlist. Drop it on the Up next row to play it next.
+- Drag a track by its handle in the expanded mobile queue to change playback order without editing the saved playlist. The track preview follows your finger. Drag Up next by its collapse arrow, or drop another track on the Up next row to play it next.
 - Track contents bounce lightly within their rows after reordering, unless reduced motion is enabled.
 - On mobile, the library indexing badge stays behind Now Playing while the player is open.
 - With repeat-one enabled, Previous restarts the current track even in its first three seconds.
