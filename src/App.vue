@@ -5734,7 +5734,7 @@ onUnmounted(() => {
     </Transition>
 
     <!-- Index progress pill (clickable to open log) -->
-    <div class="activity-dock" :class="{ 'activity-active': indexRunning || analysisRunning || libraryPageLoading || pluginStartup === 'loading' || playlistStartup === 'loading' }">
+    <div class="activity-dock" :class="{ 'activity-active': indexRunning || analysisRunning || libraryPageLoading || pluginStartup === 'loading' || playlistStartup === 'loading', 'behind-player-detail': showDetail && nowPlaying }">
       <div id="mobile-plugin-status" class="mobile-plugin-status" />
       <button
         type="button"
@@ -7356,6 +7356,7 @@ section h2 { font-size: var(--fs-h2); font-weight: 800; margin-bottom: var(--spa
     transform: none;
     z-index: 400;
   }
+  .activity-dock.behind-player-detail { z-index: 290; }
   .activity-dock { flex-direction: column; align-items: flex-end; gap: 8px; }
   .activity-dock:not(.activity-active) > .activity-mini { display: none; }
   .activity-dock.activity-active { display: flex; transform: none; }
