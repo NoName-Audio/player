@@ -2233,14 +2233,14 @@ function resetUpcomingQueue() {
   refillQueue();
 }
 
-function refillShuffleQueue(list: Track[]) {
+function refillShuffleQueue(list: Track[], limit: number) {
   const eligible = new Map<number, number>();
   list.forEach((track, index) => {
     if (showDuplicateTracks.value || !track.is_duplicate) eligible.set(track.id, index);
   });
   if (!eligible.size) return;
   let bag = [...eligible.keys()].filter(id => !shuffleSeen.has(id));
-  while (queue.value.length < 5) {
+  while (queue.value.length < limit) {
     if (!bag.length) {
       if (queuedSourceHasMore() || ((queueSource.value === 'playlist' || queueSource.value === 'plugin') && repeatMode.value !== 1)) return;
       shuffleSeen.clear();
@@ -2260,8 +2260,8 @@ function refillShuffleQueue(list: Track[]) {
   }
 }
 
-/** Fill the queue up to 5 upcoming tracks from the source */
-function refillQueue() {
+/** Fill the upcoming queue, normally just the compact preview. */
+function refillQueue(limit = 5) {
   if (repeatMode.value === 2 && nowPlaying.value) {
     // repeat-one: queue is just the current track repeated
     queue.value = Array(5).fill(nowPlaying.value);
@@ -2269,10 +2269,10 @@ function refillQueue() {
   }
   const list = sourceList(queueSource.value);
   if (!list.length) return;
-  if (isShuffled.value) return refillShuffleQueue(list);
+  if (isShuffled.value) return refillShuffleQueue(list, limit);
   let attempts = 0;
   const maxAttempts = Math.max(list.length * 2, 8);
-  while (queue.value.length < 5 && attempts < maxAttempts) {
+  while (queue.value.length < limit && attempts < maxAttempts) {
     attempts += 1;
     const nextIdx = queueSourceIndex.value + 1;
     if (nextIdx >= list.length) {
@@ -2658,6 +2658,37 @@ async function refreshNativeQueue() {
   const session = await invoke<NativePlaybackSession>('playback_session');
   if (request !== nativeQueueSnapshotRequest || sequence !== playbackTransitionSequence || remoteOutputPeer.value || remoteControlled.value) return;
   if (applyNativeQueue(session)) void loadRecent();
+}
+
+let detailQueueLoading = false;
+async function extendDetailQueue() {
+  if (detailQueueLoading || repeatMode.value === 2) return;
+  detailQueueLoading = true;
+  try {
+    if (nativeQueue.value && !remoteOutputPeer.value) {
+      const sourceId = nativePlaybackSourceId.value;
+      if (sourceId && await invoke<boolean>('playback_queue_extend', { sourceId })) await refreshNativeQueue();
+      return;
+    }
+    const length = queue.value.length;
+    refillQueue(Math.min(length + 20, Math.max(5, sourceList(queueSource.value).length)));
+    if (queue.value.length < length + 20 && queuedSourceHasMore() && await loadNextQueuedSourcePage()) {
+      refillQueue(Math.min(length + 20, Math.max(5, sourceList(queueSource.value).length)));
+    }
+  } catch (error) {
+    console.error('Could not load upcoming tracks', error);
+  } finally {
+    detailQueueLoading = false;
+  }
+}
+
+function onDetailQueueToggle(event: Event) {
+  if ((event.currentTarget as HTMLDetailsElement).open) void extendDetailQueue();
+}
+
+function onDetailQueueScroll(event: Event) {
+  const list = event.currentTarget as HTMLElement;
+  if (list.scrollHeight - list.scrollTop - list.clientHeight < 120) void extendDetailQueue();
 }
 
 function savePlaybackContext() {
@@ -5893,7 +5924,7 @@ onUnmounted(() => {
       :waveform="trackWaveform"
       :seeking="mobileSeekActive"
       :queue-source="queueSource"
-      :queue="displayedQueue"
+      :queue="displayedQueue.slice(0, 5)"
       :output-devices="outputDevices"
       :remote-output-peer="remoteOutputPeer"
       :current-device="currentDevice"
@@ -6060,14 +6091,18 @@ onUnmounted(() => {
                 <AppIcon name="repeat-one" v-else :size="20" />
               </button>
             </div>
-            <details class="detail-queue">
-              <summary>
-                <AppIcon name="queue" :size="20" />
-                <span>Queue</span>
-                <span class="detail-queue-count">{{ displayedQueue.length }} upcoming</span>
+            <details class="detail-queue" @toggle="onDetailQueueToggle">
+              <summary :class="{ 'has-next': displayedQueue.length }">
+                <CoverImage v-if="displayedQueue[0]" class="detail-queue-cover detail-queue-preview" :src="coverUrl(displayedQueue[0].cover_hash, 'small')" :placeholder="placeholderCoverColors(displayedQueue[0].file_hash)" />
+                <AppIcon v-else name="queue" :size="20" />
+                <span class="detail-queue-meta">
+                  <span>{{ displayedQueue.length ? 'Up next' : 'Queue' }}</span>
+                  <strong v-if="displayedQueue[0]">{{ displayedQueue[0].title || displayedQueue[0].path }}</strong>
+                </span>
+                <AppIcon name="dropdown" class="detail-queue-chevron" :size="18" />
               </summary>
-              <ol v-if="displayedQueue.length" class="detail-queue-list" aria-label="Upcoming tracks">
-                <li v-for="(track, index) in displayedQueue" :key="index">
+              <ol v-if="displayedQueue.length" class="detail-queue-list" aria-label="Upcoming tracks" @scroll.passive="onDetailQueueScroll">
+                <li v-for="(track, index) in repeatMode === 2 ? displayedQueue.slice(0, 1) : displayedQueue" :key="index">
                   <button type="button" class="detail-queue-track" @click="jumpToQueueItem(index)">
                     <CoverImage class="detail-queue-cover" :src="coverUrl(track.cover_hash, 'small')" :placeholder="placeholderCoverColors(track.file_hash)" />
                     <span class="detail-queue-meta">
@@ -7691,6 +7726,7 @@ section h2 { font-size: var(--fs-h2); font-weight: 800; margin-bottom: var(--spa
     border-top: 1px solid var(--color-border);
   }
   .detail-sheet:has(.detail-queue[open]) .detail-cover-wrap { display: none; }
+  .detail-queue[open] .detail-queue-chevron { transform: rotate(180deg); }
   .detail-sheet.has-video:has(.detail-queue[open]) { touch-action: auto; }
   .has-video .detail-queue {
     grid-row: 5;
@@ -7709,8 +7745,11 @@ section h2 { font-size: var(--fs-h2); font-weight: 800; margin-bottom: var(--spa
     cursor: pointer;
     list-style: none;
   }
+  .detail-queue summary.has-next { min-height: 52px; }
+  .detail-queue summary > .detail-queue-meta { flex: 1; }
   .detail-queue summary::-webkit-details-marker { display: none; }
-  .detail-queue-count { margin-inline-start: auto; }
+  .detail-queue-chevron { margin-inline-start: auto; flex-shrink: 0; }
+  .detail-queue-preview { flex-shrink: 0; }
   .detail-queue-list {
     max-height: min(34dvh, 320px);
     overflow-y: auto;
@@ -7739,7 +7778,7 @@ section h2 { font-size: var(--fs-h2); font-weight: 800; margin-bottom: var(--spa
   .detail-queue-cover { width: 36px; height: 36px; border-radius: 4px; }
   .detail-queue-meta { display: grid; min-width: 0; }
   .detail-queue-meta > * { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-  .detail-queue-meta > span, .detail-queue-count, .detail-queue-duration, .detail-queue-empty {
+  .detail-queue-meta > span, .detail-queue-duration, .detail-queue-empty {
     color: var(--color-text-muted);
     font-size: var(--fs-detail-time);
   }

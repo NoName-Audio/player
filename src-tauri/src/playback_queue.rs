@@ -58,12 +58,12 @@ impl Queue {
     #[cfg(target_os = "android")]
     pub(crate) fn has_next(&self) -> bool { !self.upcoming.is_empty() }
 
-    fn refill(&mut self, library: &LibraryState) -> Result<(), String> {
+    fn refill(&mut self, library: &LibraryState, limit: usize) -> Result<(), String> {
         if self.repeat == 2 {
             self.upcoming.resize(5, self.current);
             return Ok(());
         }
-        while self.upcoming.len() < 5 {
+        while self.upcoming.len() < limit {
             let last = self.upcoming.back().copied().unwrap_or(self.current);
             let next = if self.shuffled { self.pick_shuffled(last) } else {
                 self.ids.get(last + 1).map(|_| last + 1)
@@ -87,6 +87,8 @@ impl Queue {
                 continue;
             }
             if self.repeat != 1 { break; }
+            // Repeat-all has no end. Show at most one cycle beyond the normal preview.
+            if self.upcoming.len() >= self.ids.len().max(5) { break; }
             if self.shuffled {
                 self.seen.clear();
                 if self.ids.iter().any(|id| *id != self.ids[last]) { self.seen.insert(self.ids[last]); }
@@ -119,7 +121,7 @@ impl Queue {
         self.upcoming.clear();
         self.seen.clear();
         self.seen.insert(self.ids[self.current]);
-        self.refill(library)
+        self.refill(library, 5)
     }
 }
 
@@ -266,7 +268,7 @@ pub(crate) fn transport(app: &tauri::AppHandle, action: QueueAction, finished: O
         queue.current = target;
         queue.reset_upcoming(&library)?;
     } else if !engine.is_stopped() {
-        queue.refill(&library)?;
+        queue.refill(&library, 5)?;
     }
     drop(slot);
     changed(app);
@@ -276,6 +278,19 @@ pub(crate) fn transport(app: &tauri::AppHandle, action: QueueAction, finished: O
 #[tauri::command]
 pub(crate) fn playback_queue_action(action: QueueAction, app: tauri::AppHandle) -> Result<bool, String> {
     transport(&app, action, None)
+}
+
+#[tauri::command]
+pub(crate) fn playback_queue_extend(source_id: String, app: tauri::AppHandle) -> Result<bool, String> {
+    let engine = app.state::<PlaybackState>();
+    let library = app.state::<LibraryState>();
+    let mut slot = engine.queue.lock().map_err(|error| error.to_string())?;
+    let Some(queue) = slot.as_mut().filter(|queue| {
+        queue.source_id == engine.source_generation() && source_id.parse() == Ok(queue.source_id)
+    }) else { return Ok(false); };
+    let before = queue.upcoming.len();
+    queue.refill(&library, before + 20)?;
+    Ok(queue.upcoming.len() > before)
 }
 
 fn changed(app: &tauri::AppHandle) {
