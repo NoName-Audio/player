@@ -2687,12 +2687,18 @@ function onDetailQueueToggle(event: Event) {
   if ((event.currentTarget as HTMLDetailsElement).open) void extendDetailQueue();
 }
 
+const detailQueueDisclosure = ref<HTMLDetailsElement | null>(null);
+function dismissPlayerDetailBackdrop() {
+  if (detailQueueDisclosure.value?.open) detailQueueDisclosure.value.open = false;
+  else showDetail.value = false;
+}
+
 function onDetailQueueScroll(event: Event) {
   const list = event.currentTarget as HTMLElement;
   if (list.scrollHeight - list.scrollTop - list.clientHeight < 120) void extendDetailQueue();
 }
 
-const detailQueueDrag = shallowRef<{ from: number; to: number; track: Track; x: number; y: number } | null>(null);
+const detailQueueDrag = shallowRef<{ from: number; to: number; tracks: Track[] } | null>(null);
 let stopDetailQueueDrag: (() => void) | undefined;
 let suppressDetailQueueToggle = false;
 
@@ -2714,7 +2720,7 @@ async function moveDetailQueueItem(from: number, to: number, sourceId = nativePl
 
 function startDetailQueueDrag(event: PointerEvent, from: number) {
   const track = displayedQueue.value[from];
-  if (!event.isPrimary || event.button !== 0 || !track || displayedQueue.value.length < 2) return;
+  if (detailQueueDrag.value || !event.isPrimary || event.button !== 0 || !track || displayedQueue.value.length < 2) return;
   const handle = event.currentTarget as HTMLElement;
   const details = handle.closest('details');
   const list = details?.querySelector<HTMLElement>('.detail-queue-list');
@@ -2722,12 +2728,13 @@ function startDetailQueueDrag(event: PointerEvent, from: number) {
   if (!details?.open || !list || !firstRow) return;
   stopDetailQueueDrag?.();
   const pointer = event.pointerId;
-  const origin = displayedQueue.value.map(track => track.id);
+  const tracks = displayedQueue.value.slice();
+  const origin = tracks.map(track => track.id);
   const sourceId = nativePlaybackSourceId.value;
   const output = remoteOutputPeer.value;
   const startX = event.clientX;
   const startY = event.clientY;
-  let x = startX;
+  const capture = details;
   let y = startY;
   let dragging = false;
   let to = from;
@@ -2742,10 +2749,7 @@ function startDetailQueueDrag(event: PointerEvent, from: number) {
     const index = y >= first.top && y < first.bottom ? 0
       : row && row.parentElement === list ? Number(row.dataset.queueIndex) : to;
     to = index;
-    const preview = detailQueueDrag.value;
-    if (!preview || preview.to !== to || preview.x !== x || preview.y !== y) {
-      detailQueueDrag.value = { from, to, track, x, y };
-    }
+    if (detailQueueDrag.value?.to !== to) detailQueueDrag.value = { from, to, tracks };
   }
   function scroll() {
     const bounds = list!.getBoundingClientRect();
@@ -2759,44 +2763,59 @@ function startDetailQueueDrag(event: PointerEvent, from: number) {
   }
   function move(e: PointerEvent) {
     if (e.pointerId !== pointer) return;
-    x = e.clientX;
     y = e.clientY;
     if (!dragging) {
-      if (Math.hypot(x - startX, y - startY) < 6) return;
+      if (Math.hypot(e.clientX - startX, y - startY) < 6) return;
       dragging = true;
+      capture.setPointerCapture(pointer);
       if (from === 0) suppressDetailQueueToggle = true;
       frame = requestAnimationFrame(scroll);
     }
     locate();
   }
   function end(e: PointerEvent) {
-    if (e.pointerId !== pointer) return;
+    if (e.pointerId !== pointer || (dragging && e.type === 'lostpointercapture' && e.target !== capture)) return;
     if (e.type === 'pointerup') move(e);
+    const preview = detailQueueDrag.value;
     cleanup();
-    if (dragging && e.type === 'pointerup' && sourceId === nativePlaybackSourceId.value && output === remoteOutputPeer.value
-        && origin.every((id, i) => displayedQueue.value[i]?.id === id)) void moveDetailQueueItem(from, to, sourceId);
+    if (preview && from !== to && e.type === 'pointerup' && sourceId === nativePlaybackSourceId.value && output === remoteOutputPeer.value
+        && origin.every((id, i) => displayedQueue.value[i]?.id === id)) {
+      detailQueueDrag.value = preview;
+      void moveDetailQueueItem(from, to, sourceId).finally(() => {
+        if (detailQueueDrag.value === preview) detailQueueDrag.value = null;
+      });
+    }
   }
   function cleanup() {
     cancelAnimationFrame(frame);
-    handle.removeEventListener('pointermove', move);
-    handle.removeEventListener('pointerup', end);
-    handle.removeEventListener('pointercancel', end);
-    handle.removeEventListener('lostpointercapture', end);
+    capture.removeEventListener('pointermove', move);
+    capture.removeEventListener('pointerup', end);
+    capture.removeEventListener('pointercancel', end);
+    capture.removeEventListener('lostpointercapture', end);
+    if (capture.hasPointerCapture(pointer)) capture.releasePointerCapture(pointer);
     if (handle.hasPointerCapture(pointer)) handle.releasePointerCapture(pointer);
     detailQueueDrag.value = null;
     stopDetailQueueDrag = undefined;
   }
   stopDetailQueueDrag = cleanup;
-  handle.addEventListener('pointermove', move);
-  handle.addEventListener('pointerup', end);
-  handle.addEventListener('pointercancel', end);
-  handle.addEventListener('lostpointercapture', end);
+  capture.addEventListener('pointermove', move);
+  capture.addEventListener('pointerup', end);
+  capture.addEventListener('pointercancel', end);
+  capture.addEventListener('lostpointercapture', end);
 }
 
 watch(showDetail, (open) => { if (!open) stopDetailQueueDrag?.(); });
 onUnmounted(() => stopDetailQueueDrag?.());
 
-const detailQueueRows = computed(() => repeatMode.value === 2 ? [] : displayedQueue.value.slice(1));
+const detailQueueOrder = computed(() => {
+  const drag = detailQueueDrag.value;
+  if (!drag) return displayedQueue.value;
+  const ordered = drag.tracks.slice();
+  ordered.splice(drag.to, 0, ...ordered.splice(drag.from, 1));
+  return ordered;
+});
+const detailQueueNext = computed(() => detailQueueOrder.value[0]);
+const detailQueueRows = computed(() => repeatMode.value === 2 ? [] : detailQueueOrder.value.slice(1));
 
 function savePlaybackContext() {
   if (playbackRestoring.value || !remoteOutputPeer.value || !nativePlaybackSourceId.value || !nowPlaying.value || !libraryDataDir.value) return;
@@ -6078,7 +6097,7 @@ onUnmounted(() => {
   <!-- Player detail overlay — teleported to body to escape footer stacking context -->
   <Teleport to="body">
     <Transition name="detail">
-      <div v-if="showDetail && nowPlaying" class="player-detail" :class="{ 'video-detail': canShowPlaybackVideo }" @click.self="showDetail = false">
+      <div v-if="showDetail && nowPlaying" class="player-detail" :class="{ 'video-detail': canShowPlaybackVideo }" @click.self="dismissPlayerDetailBackdrop">
           <div v-if="!canShowPlaybackVideo" class="detail-backdrop" aria-hidden="true">
             <CoverImage class="detail-backdrop-image" :src="currentCoverUrl" :placeholder="currentTrack.colors" />
             <div class="detail-backdrop-wash" :style="detailBackdropWashStyle" />
@@ -6198,27 +6217,25 @@ onUnmounted(() => {
                 <AppIcon name="repeat-one" v-else :size="20" />
               </button>
             </div>
-            <details class="detail-queue" @toggle="onDetailQueueToggle">
-              <summary :class="{ 'has-next': displayedQueue.length, 'queue-drop-before': detailQueueDrag?.to === 0 && detailQueueDrag.from !== 0 }"
+            <details ref="detailQueueDisclosure" class="detail-queue" :class="{ 'queue-reduced-motion': reducedMotion }" @toggle="onDetailQueueToggle">
+              <summary :class="{ 'has-next': detailQueueNext, 'queue-dragging': detailQueueDrag?.to === 0 }"
                 @pointerdown.capture="suppressDetailQueueToggle = false"
                 @click="(event) => { if (suppressDetailQueueToggle && event.detail) event.preventDefault(); suppressDetailQueueToggle = false; }">
-                <Transition :css="!reducedMotion" name="queue-next" mode="out-in">
-                  <span :key="displayedQueue[0]?.id ?? 'empty'" class="detail-queue-summary-content">
-                    <CoverImage v-if="displayedQueue[0]" class="detail-queue-cover detail-queue-preview" :src="coverUrl(displayedQueue[0].cover_hash, 'small')" :placeholder="placeholderCoverColors(displayedQueue[0].file_hash)" />
-                    <AppIcon v-else name="queue" :size="20" />
-                    <span class="detail-queue-meta">
-                      <span>{{ displayedQueue.length ? 'Up next' : 'Queue' }}</span>
-                      <strong v-if="displayedQueue[0]">{{ displayedQueue[0].title || displayedQueue[0].path }}</strong>
-                    </span>
+                <span :key="detailQueueNext?.id ?? 'empty'" class="detail-queue-summary-content" :class="{ 'queue-next-animate': !reducedMotion && !detailQueueDrag }">
+                  <CoverImage v-if="detailQueueNext" class="detail-queue-cover detail-queue-preview" :src="coverUrl(detailQueueNext.cover_hash, 'small')" :placeholder="placeholderCoverColors(detailQueueNext.file_hash)" />
+                  <AppIcon v-else name="queue" :size="20" />
+                  <span class="detail-queue-meta">
+                    <span>{{ detailQueueNext ? 'Up next' : 'Queue' }}</span>
+                    <strong v-if="detailQueueNext">{{ detailQueueNext.title || detailQueueNext.path }}</strong>
                   </span>
-                </Transition>
+                </span>
                 <span class="detail-queue-arrow" :class="{ 'can-drag': detailQueueRows.length }" @pointerdown="startDetailQueueDrag($event, 0)" @contextmenu.stop.prevent>
                   <AppIcon name="dropdown" class="detail-queue-chevron" :size="18" />
                 </span>
               </summary>
-              <ol v-if="detailQueueRows.length" class="detail-queue-list" :class="{ 'queue-reduced-motion': reducedMotion }" aria-label="Upcoming tracks" @scroll.passive="onDetailQueueScroll">
+              <ol v-if="detailQueueRows.length" class="detail-queue-list" aria-label="Upcoming tracks" @scroll.passive="onDetailQueueScroll">
                 <li v-for="(track, offset) in detailQueueRows" :key="offset" class="detail-queue-row" :data-queue-index="offset + 1"
-                  :class="{ 'queue-dragging': detailQueueDrag?.from === offset + 1, 'queue-drop-before': detailQueueDrag?.to === offset + 1 && offset + 1 < detailQueueDrag.from, 'queue-drop-after': detailQueueDrag?.to === offset + 1 && offset + 1 > detailQueueDrag.from }">
+                  :class="{ 'queue-dragging': detailQueueDrag?.to === offset + 1 }">
                   <button type="button" class="detail-queue-track" @click="jumpToQueueItem(offset + 1)">
                     <span :key="track.id" class="detail-queue-track-content">
                       <CoverImage class="detail-queue-cover" :src="coverUrl(track.cover_hash, 'small')" :placeholder="placeholderCoverColors(track.file_hash)" />
@@ -6238,16 +6255,6 @@ onUnmounted(() => {
               </ol>
               <p v-else-if="!displayedQueue.length" class="detail-queue-empty">Queue is empty</p>
             </details>
-            <Teleport to="body">
-              <div v-if="detailQueueDrag" class="detail-queue-drag-preview" aria-hidden="true"
-                :style="{ transform: `translate3d(${detailQueueDrag.x}px, ${detailQueueDrag.y}px, 0) translate(-100%, -115%)` }">
-                <CoverImage class="detail-queue-cover" :src="coverUrl(detailQueueDrag.track.cover_hash, 'small')" :placeholder="placeholderCoverColors(detailQueueDrag.track.file_hash)" />
-                <span class="detail-queue-meta">
-                  <strong>{{ detailQueueDrag.track.title || detailQueueDrag.track.path }}</strong>
-                  <span>{{ detailQueueDrag.track.artist || 'Unknown artist' }}</span>
-                </span>
-              </div>
-            </Teleport>
           </div>
       </div>
     </Transition>
@@ -7861,7 +7868,7 @@ section h2 { font-size: var(--fs-h2); font-weight: 800; margin-bottom: var(--spa
   }
   .detail-sheet:has(.detail-queue[open]) .detail-cover-wrap { display: none; }
   .detail-queue[open] .detail-queue-chevron { transform: rotate(180deg); }
-  .detail-queue summary.queue-drop-before { box-shadow: inset 0 2px var(--color-accent); }
+  .detail-queue summary.queue-dragging { background: var(--color-surface-hover); }
   .detail-sheet.has-video:has(.detail-queue[open]) { touch-action: auto; }
   .has-video .detail-queue {
     grid-row: 5;
@@ -7882,28 +7889,10 @@ section h2 { font-size: var(--fs-h2); font-weight: 800; margin-bottom: var(--spa
   }
   .detail-queue summary.has-next { min-height: 52px; }
   .detail-queue-summary-content { display: flex; flex: 1; align-items: center; gap: var(--space-3); min-width: 0; }
-  .queue-next-enter-active { transition: transform 280ms cubic-bezier(.2, 1.65, .4, 1), opacity 160ms ease-out; }
-  .queue-next-enter-from { transform: translateY(10px) scale(.96); opacity: 0; }
+  .detail-queue-summary-content.queue-next-animate { animation: queue-row-settle 240ms ease-out both; }
   .detail-queue summary::-webkit-details-marker { display: none; }
   .detail-queue-arrow { display: grid; place-items: center; flex: 0 0 44px; height: 44px; }
   .detail-queue[open] .detail-queue-arrow.can-drag { touch-action: none; user-select: none; cursor: grab; }
-  .detail-queue-drag-preview {
-    position: fixed;
-    inset: 0 auto auto 0;
-    z-index: 450;
-    pointer-events: none;
-    display: grid;
-    grid-template-columns: 36px minmax(0, 1fr);
-    align-items: center;
-    gap: var(--space-3);
-    width: min(230px, 60vw);
-    padding: var(--space-2);
-    border: 1px solid var(--color-accent);
-    border-radius: 8px;
-    background: var(--color-bg-elevated);
-    color: var(--color-text);
-    box-shadow: 0 6px 20px var(--color-shadow);
-  }
   .detail-queue-preview { flex-shrink: 0; }
   .detail-queue-list {
     max-height: min(34dvh, 320px);
@@ -7913,11 +7902,15 @@ section h2 { font-size: var(--fs-h2); font-weight: 800; margin-bottom: var(--spa
     margin: 0;
     padding: 0;
   }
+  .detail-queue[open]:not(.queue-reduced-motion) .detail-queue-list { animation: queue-expand 240ms cubic-bezier(.2, .8, .25, 1); }
+  .detail-queue:not(.queue-reduced-motion) .detail-queue-chevron { transition: transform 240ms ease-out; }
+  @keyframes queue-expand {
+    from { max-height: 0; opacity: 0; }
+    to { max-height: min(34dvh, 320px); opacity: 1; }
+  }
   .detail-queue-row { display: flex; align-items: center; }
-  .detail-queue-row.queue-dragging { opacity: .55; }
-  .detail-queue-row.queue-drop-before { box-shadow: inset 0 2px var(--color-accent); }
-  .detail-queue-row.queue-drop-after { box-shadow: inset 0 -2px var(--color-accent); }
-  .detail-queue-list:not(.queue-reduced-motion) .detail-queue-track-content {
+  .detail-queue-row.queue-dragging { background: var(--color-surface-hover); }
+  .detail-queue:not(.queue-reduced-motion) .detail-queue-track-content {
     animation: queue-row-settle 240ms ease-out both;
   }
   @keyframes queue-row-settle {
