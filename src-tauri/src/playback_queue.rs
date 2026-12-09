@@ -42,6 +42,7 @@ pub(crate) struct Queue {
     ids: Vec<i64>,
     current: usize,
     upcoming: VecDeque<usize>,
+    ordered_tail: usize,
     history: Vec<usize>,
     seen: HashSet<i64>,
     page: Option<QueuePage>,
@@ -66,9 +67,10 @@ impl Queue {
         while self.upcoming.len() < limit {
             let last = self.upcoming.back().copied().unwrap_or(self.current);
             let next = if self.shuffled { self.pick_shuffled(last) } else {
-                self.ids.get(last + 1).map(|_| last + 1)
+                self.ids.get(self.ordered_tail + 1).map(|_| self.ordered_tail + 1)
             };
             if let Some(next) = next {
+                if !self.shuffled { self.ordered_tail = next; }
                 self.upcoming.push_back(next);
                 continue;
             }
@@ -93,6 +95,7 @@ impl Queue {
                 self.seen.clear();
                 if self.ids.iter().any(|id| *id != self.ids[last]) { self.seen.insert(self.ids[last]); }
             } else {
+                self.ordered_tail = 0;
                 self.upcoming.push_back(0);
             }
         }
@@ -120,6 +123,7 @@ impl Queue {
     fn reset_upcoming(&mut self, library: &LibraryState) -> Result<(), String> {
         self.upcoming.clear();
         self.seen.clear();
+        self.ordered_tail = self.current;
         self.seen.insert(self.ids[self.current]);
         self.refill(library, 5)
     }
@@ -175,6 +179,7 @@ pub(crate) fn playback_queue_start(request: QueueStart, app: tauri::AppHandle) -
     let mut queue = Queue {
         offset: request.ids.len(), ids: request.ids, current: request.index,
         upcoming: VecDeque::new(), history: Vec::new(), seen: HashSet::new(), page: request.page,
+        ordered_tail: request.index,
         include_duplicates: request.include_duplicates, shuffled: request.shuffled,
         repeat: request.repeat, record_history: request.record_history, source_id: 0,
         source: request.source,
@@ -278,6 +283,25 @@ pub(crate) fn transport(app: &tauri::AppHandle, action: QueueAction, finished: O
 #[tauri::command]
 pub(crate) fn playback_queue_action(action: QueueAction, app: tauri::AppHandle) -> Result<bool, String> {
     transport(&app, action, None)
+}
+
+#[tauri::command]
+pub(crate) fn playback_queue_move(source_id: String, from: usize, to: usize, expected: Vec<i64>, app: tauri::AppHandle) -> Result<(), String> {
+    let engine = app.state::<PlaybackState>();
+    let mut slot = engine.queue.lock().map_err(|error| error.to_string())?;
+    let queue = slot.as_mut().filter(|queue| {
+        queue.source_id == engine.source_generation() && source_id.parse() == Ok(queue.source_id)
+    }).ok_or("Playback queue changed")?;
+    if queue.repeat == 2 || from >= expected.len() || to >= expected.len()
+        || expected.len() > queue.upcoming.len()
+        || !queue.upcoming.iter().take(expected.len()).map(|&index| queue.ids[index]).eq(expected) {
+        return Err("Playback queue changed".into());
+    }
+    let item = queue.upcoming.remove(from).ok_or("Queue item is no longer available")?;
+    queue.upcoming.insert(to, item);
+    drop(slot);
+    changed(&app);
+    Ok(())
 }
 
 #[tauri::command]

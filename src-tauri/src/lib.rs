@@ -371,6 +371,7 @@ pub fn run() {
             playback_queue::playback_queue_start,
             playback_queue::playback_queue_action,
             playback_queue::playback_queue_extend,
+            playback_queue::playback_queue_move,
             #[cfg(feature = "native-video")]
             video::native::native_video_frame,
             video::native_video_enabled,

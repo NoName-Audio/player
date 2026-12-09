@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
+import { ref, shallowRef, computed, watch, onMounted, onUnmounted, nextTick } from "vue";
 import ArtistLink from "./components/ArtistLink.vue";
 import { PLAYBACK_SESSION_KEY, readPlaybackContext, matchesPlaybackContext, type SavedPlaybackContext } from './utils/playbackSession';
 import { usePlaybackProgress } from './composables/usePlaybackProgress';
@@ -2683,6 +2683,7 @@ async function extendDetailQueue() {
 }
 
 function onDetailQueueToggle(event: Event) {
+  stopDetailQueueDrag?.();
   if ((event.currentTarget as HTMLDetailsElement).open) void extendDetailQueue();
 }
 
@@ -2690,6 +2691,93 @@ function onDetailQueueScroll(event: Event) {
   const list = event.currentTarget as HTMLElement;
   if (list.scrollHeight - list.scrollTop - list.clientHeight < 120) void extendDetailQueue();
 }
+
+const detailQueueDrag = shallowRef<{ from: number; to: number } | null>(null);
+let stopDetailQueueDrag: (() => void) | undefined;
+
+async function moveDetailQueueItem(from: number, to: number, sourceId = nativePlaybackSourceId.value) {
+  if (from === to || repeatMode.value === 2 || !displayedQueue.value[to]) return;
+  if (nativeQueue.value && !remoteOutputPeer.value) {
+    if (!sourceId) return;
+    try {
+      await invoke('playback_queue_move', { sourceId, from, to, expected: displayedQueue.value.map(track => track.id) });
+      await refreshNativeQueue();
+    } catch (error) {
+      console.error('Could not reorder upcoming tracks', error);
+    }
+  } else {
+    const [track] = queue.value.splice(from, 1);
+    if (track) queue.value.splice(to, 0, track);
+  }
+}
+
+function startDetailQueueDrag(event: PointerEvent, from: number) {
+  if (!event.isPrimary || event.button !== 0 || displayedQueue.value.length < 2) return;
+  const handle = event.currentTarget as HTMLButtonElement;
+  const list = handle.closest('.detail-queue-list') as HTMLElement | null;
+  if (!list) return;
+  stopDetailQueueDrag?.();
+  const pointer = event.pointerId;
+  const origin = displayedQueue.value.map(track => track.id);
+  const sourceId = nativePlaybackSourceId.value;
+  const output = remoteOutputPeer.value;
+  let y = event.clientY;
+  let to = from;
+  let frame = 0;
+  handle.setPointerCapture(pointer);
+  detailQueueDrag.value = { from, to };
+
+  function locate() {
+    const bounds = list!.getBoundingClientRect();
+    const hit = document.elementFromPoint(bounds.left + bounds.width / 2, Math.max(bounds.top + 1, Math.min(y, bounds.bottom - 1)));
+    const row = hit?.closest<HTMLElement>('[data-queue-index]');
+    if (row && row.parentElement === list) {
+      const index = Number(row.dataset.queueIndex);
+      if (index !== to) detailQueueDrag.value = { from, to: to = index };
+    }
+  }
+  function scroll() {
+    const bounds = list!.getBoundingClientRect();
+    const edge = Math.min(42, bounds.height / 3);
+    const delta = y < bounds.top + edge ? y - bounds.top - edge : Math.max(0, y - bounds.bottom + edge);
+    if (delta) {
+      list!.scrollTop += Math.max(-16, Math.min(16, delta / 4));
+      locate();
+    }
+    frame = requestAnimationFrame(scroll);
+  }
+  function move(e: PointerEvent) {
+    if (e.pointerId !== pointer) return;
+    y = e.clientY;
+    locate();
+  }
+  function end(e: PointerEvent) {
+    if (e.pointerId !== pointer) return;
+    if (e.type === 'pointerup') move(e);
+    cleanup();
+    if (e.type === 'pointerup' && sourceId === nativePlaybackSourceId.value && output === remoteOutputPeer.value
+        && origin.every((id, i) => displayedQueue.value[i]?.id === id)) void moveDetailQueueItem(from, to, sourceId);
+  }
+  function cleanup() {
+    cancelAnimationFrame(frame);
+    handle.removeEventListener('pointermove', move);
+    handle.removeEventListener('pointerup', end);
+    handle.removeEventListener('pointercancel', end);
+    handle.removeEventListener('lostpointercapture', end);
+    if (handle.hasPointerCapture(pointer)) handle.releasePointerCapture(pointer);
+    detailQueueDrag.value = null;
+    stopDetailQueueDrag = undefined;
+  }
+  stopDetailQueueDrag = cleanup;
+  handle.addEventListener('pointermove', move);
+  handle.addEventListener('pointerup', end);
+  handle.addEventListener('pointercancel', end);
+  handle.addEventListener('lostpointercapture', end);
+  frame = requestAnimationFrame(scroll);
+}
+
+watch(showDetail, (open) => { if (!open) stopDetailQueueDrag?.(); });
+onUnmounted(() => stopDetailQueueDrag?.());
 
 function savePlaybackContext() {
   if (playbackRestoring.value || !remoteOutputPeer.value || !nativePlaybackSourceId.value || !nowPlaying.value || !libraryDataDir.value) return;
@@ -6102,7 +6190,8 @@ onUnmounted(() => {
                 <AppIcon name="dropdown" class="detail-queue-chevron" :size="18" />
               </summary>
               <ol v-if="displayedQueue.length" class="detail-queue-list" aria-label="Upcoming tracks" @scroll.passive="onDetailQueueScroll">
-                <li v-for="(track, index) in repeatMode === 2 ? displayedQueue.slice(0, 1) : displayedQueue" :key="index">
+                <li v-for="(track, index) in repeatMode === 2 ? displayedQueue.slice(0, 1) : displayedQueue" :key="index" class="detail-queue-row" :data-queue-index="index"
+                  :class="{ 'queue-dragging': detailQueueDrag?.from === index, 'queue-drop-before': detailQueueDrag?.to === index && index < detailQueueDrag.from, 'queue-drop-after': detailQueueDrag?.to === index && index > detailQueueDrag.from }">
                   <button type="button" class="detail-queue-track" @click="jumpToQueueItem(index)">
                     <CoverImage class="detail-queue-cover" :src="coverUrl(track.cover_hash, 'small')" :placeholder="placeholderCoverColors(track.file_hash)" />
                     <span class="detail-queue-meta">
@@ -6110,6 +6199,11 @@ onUnmounted(() => {
                       <span>{{ track.artist || 'Unknown artist' }}</span>
                     </span>
                     <span class="detail-queue-duration">{{ formatDuration(track.duration_secs) }}</span>
+                  </button>
+                  <button v-if="repeatMode !== 2" type="button" class="detail-queue-grip" :disabled="displayedQueue.length < 2" :aria-label="`Reorder ${track.title || track.path}`"
+                    @pointerdown="startDetailQueueDrag($event, index)" @contextmenu.stop.prevent
+                    @keydown.up.stop.prevent="moveDetailQueueItem(index, index - 1)" @keydown.down.stop.prevent="moveDetailQueueItem(index, index + 1)">
+                    <AppIcon name="reorder" :size="20" />
                   </button>
                 </li>
               </ol>
@@ -7759,8 +7853,27 @@ section h2 { font-size: var(--fs-h2); font-weight: 800; margin-bottom: var(--spa
     margin: 0;
     padding: 0;
   }
+  .detail-queue-row { display: flex; align-items: center; }
+  .detail-queue-row.queue-dragging { opacity: .55; }
+  .detail-queue-row.queue-drop-before { box-shadow: inset 0 2px var(--color-accent); }
+  .detail-queue-row.queue-drop-after { box-shadow: inset 0 -2px var(--color-accent); }
+  .detail-queue-grip {
+    display: grid;
+    place-items: center;
+    flex: 0 0 44px;
+    height: 48px;
+    border: 0;
+    background: transparent;
+    color: var(--color-text-muted);
+    touch-action: none;
+    user-select: none;
+    cursor: grab;
+  }
+  .detail-queue-grip:active { cursor: grabbing; }
+  .detail-queue-grip:disabled { opacity: .4; cursor: default; }
   .detail-queue-track {
-    width: 100%;
+    flex: 1;
+    min-width: 0;
     min-height: 52px;
     display: grid;
     grid-template-columns: 36px minmax(0, 1fr) auto;

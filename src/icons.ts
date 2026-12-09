@@ -1,7 +1,7 @@
 import { h, type Component, type FunctionalComponent } from 'vue';
 import {
   ArrowLeft, ArrowRight, Check, ChevronDown, ChevronLeft, ChevronRight,
-  CircleCheck, Download, ExternalLink, Fingerprint, FolderOpen, HardDrive, Headphones, Heart, House,
+  CircleCheck, Download, ExternalLink, Fingerprint, FolderOpen, GripVertical, HardDrive, Headphones, Heart, House,
   Info, LibraryBig, List, ListFilter, ListMusic, ListPlus, Menu, Minus,
   Palette, Pause, Pencil, Pin, Play, Plus, Radio, RefreshCw, Repeat, Repeat1, Search, SearchX,
   Settings, Shuffle, SkipBack, SkipForward, Speaker, Square, Trash2,
@@ -54,6 +54,7 @@ export const icons = {
   repeat: Repeat,
   'repeat-one': Repeat1,
   queue: ListMusic,
+  reorder: GripVertical,
   'output-device': Speaker,
   volume: Volume2,
   muted: VolumeX,
