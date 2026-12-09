@@ -2780,6 +2780,16 @@ function startDetailQueueDrag(event: PointerEvent, from: number) {
 watch(showDetail, (open) => { if (!open) stopDetailQueueDrag?.(); });
 onUnmounted(() => stopDetailQueueDrag?.());
 
+const detailQueueRows = computed(() => {
+  if (repeatMode.value === 2) return [];
+  const occurrences = new Map<number, number>();
+  return displayedQueue.value.map((track, index) => {
+    const occurrence = occurrences.get(track.id) ?? 0;
+    occurrences.set(track.id, occurrence + 1);
+    return { track, index, key: `${track.id}:${occurrence}` };
+  }).slice(1);
+});
+
 function savePlaybackContext() {
   if (playbackRestoring.value || !remoteOutputPeer.value || !nativePlaybackSourceId.value || !nowPlaying.value || !libraryDataDir.value) return;
   const source = sourceList(queueSource.value);
@@ -6182,18 +6192,22 @@ onUnmounted(() => {
             </div>
             <details class="detail-queue" @toggle="onDetailQueueToggle">
               <summary :class="{ 'has-next': displayedQueue.length, 'queue-drop-before': detailQueueDrag?.to === 0 }">
-                <CoverImage v-if="displayedQueue[0]" class="detail-queue-cover detail-queue-preview" :src="coverUrl(displayedQueue[0].cover_hash, 'small')" :placeholder="placeholderCoverColors(displayedQueue[0].file_hash)" />
-                <AppIcon v-else name="queue" :size="20" />
-                <span class="detail-queue-meta">
-                  <span>{{ displayedQueue.length ? 'Up next' : 'Queue' }}</span>
-                  <strong v-if="displayedQueue[0]">{{ displayedQueue[0].title || displayedQueue[0].path }}</strong>
-                </span>
+                <Transition :css="!reducedMotion" name="queue-next" mode="out-in">
+                  <span :key="displayedQueue[0]?.id ?? 'empty'" class="detail-queue-summary-content">
+                    <CoverImage v-if="displayedQueue[0]" class="detail-queue-cover detail-queue-preview" :src="coverUrl(displayedQueue[0].cover_hash, 'small')" :placeholder="placeholderCoverColors(displayedQueue[0].file_hash)" />
+                    <AppIcon v-else name="queue" :size="20" />
+                    <span class="detail-queue-meta">
+                      <span>{{ displayedQueue.length ? 'Up next' : 'Queue' }}</span>
+                      <strong v-if="displayedQueue[0]">{{ displayedQueue[0].title || displayedQueue[0].path }}</strong>
+                    </span>
+                  </span>
+                </Transition>
                 <AppIcon name="dropdown" class="detail-queue-chevron" :size="18" />
               </summary>
-              <ol v-if="repeatMode !== 2 && displayedQueue.length > 1" class="detail-queue-list" aria-label="Upcoming tracks" @scroll.passive="onDetailQueueScroll">
-                <li v-for="(track, offset) in displayedQueue.slice(1)" :key="offset" class="detail-queue-row" :data-queue-index="offset + 1"
-                  :class="{ 'queue-dragging': detailQueueDrag?.from === offset + 1, 'queue-drop-before': detailQueueDrag?.to === offset + 1 && offset + 1 < detailQueueDrag.from, 'queue-drop-after': detailQueueDrag?.to === offset + 1 && offset + 1 > detailQueueDrag.from }">
-                  <button type="button" class="detail-queue-track" @click="jumpToQueueItem(offset + 1)">
+              <TransitionGroup v-if="detailQueueRows.length" tag="ol" name="queue-row" :css="!reducedMotion" :class="{ 'queue-reduced-motion': reducedMotion }" class="detail-queue-list" aria-label="Upcoming tracks" @scroll.passive="onDetailQueueScroll">
+                <li v-for="{ track, index, key } in detailQueueRows" :key="key" class="detail-queue-row" :data-queue-index="index"
+                  :class="{ 'queue-dragging': detailQueueDrag?.from === index, 'queue-drop-before': detailQueueDrag?.to === index && index < detailQueueDrag.from, 'queue-drop-after': detailQueueDrag?.to === index && index > detailQueueDrag.from }">
+                  <button type="button" class="detail-queue-track" @click="jumpToQueueItem(index)">
                     <CoverImage class="detail-queue-cover" :src="coverUrl(track.cover_hash, 'small')" :placeholder="placeholderCoverColors(track.file_hash)" />
                     <span class="detail-queue-meta">
                       <strong>{{ track.title || track.path }}</strong>
@@ -6202,12 +6216,12 @@ onUnmounted(() => {
                     <span class="detail-queue-duration">{{ formatDuration(track.duration_secs) }}</span>
                   </button>
                   <button type="button" class="detail-queue-grip" :aria-label="`Reorder ${track.title || track.path}`"
-                    @pointerdown="startDetailQueueDrag($event, offset + 1)" @contextmenu.stop.prevent
-                    @keydown.up.stop.prevent="moveDetailQueueItem(offset + 1, offset)" @keydown.down.stop.prevent="moveDetailQueueItem(offset + 1, offset + 2)">
+                    @pointerdown="startDetailQueueDrag($event, index)" @contextmenu.stop.prevent
+                    @keydown.up.stop.prevent="moveDetailQueueItem(index, index - 1)" @keydown.down.stop.prevent="moveDetailQueueItem(index, index + 1)">
                     <AppIcon name="reorder" :size="20" />
                   </button>
                 </li>
-              </ol>
+              </TransitionGroup>
               <p v-else-if="!displayedQueue.length" class="detail-queue-empty">Queue is empty</p>
             </details>
           </div>
@@ -7843,7 +7857,9 @@ section h2 { font-size: var(--fs-h2); font-weight: 800; margin-bottom: var(--spa
     list-style: none;
   }
   .detail-queue summary.has-next { min-height: 52px; }
-  .detail-queue summary > .detail-queue-meta { flex: 1; }
+  .detail-queue-summary-content { display: flex; flex: 1; align-items: center; gap: var(--space-3); min-width: 0; }
+  .queue-next-enter-active { transition: transform 280ms cubic-bezier(.2, 1.65, .4, 1), opacity 160ms ease-out; }
+  .queue-next-enter-from { transform: translateY(10px) scale(.96); opacity: 0; }
   .detail-queue summary::-webkit-details-marker { display: none; }
   .detail-queue-chevron { margin-inline-start: auto; flex-shrink: 0; }
   .detail-queue-preview { flex-shrink: 0; }
@@ -7859,6 +7875,11 @@ section h2 { font-size: var(--fs-h2); font-weight: 800; margin-bottom: var(--spa
   .detail-queue-row.queue-dragging { opacity: .55; }
   .detail-queue-row.queue-drop-before { box-shadow: inset 0 2px var(--color-accent); }
   .detail-queue-row.queue-drop-after { box-shadow: inset 0 -2px var(--color-accent); }
+  .detail-queue-list:not(.queue-reduced-motion) .queue-row-move {
+    transition: transform 340ms cubic-bezier(.22, 1.55, .4, 1);
+  }
+  .queue-row-enter-active { transition: transform 340ms cubic-bezier(.22, 1.55, .4, 1), opacity 180ms ease-out; }
+  .queue-row-enter-from { transform: translateY(-14px) scale(.96); opacity: 0; }
   .detail-queue-grip {
     display: grid;
     place-items: center;
